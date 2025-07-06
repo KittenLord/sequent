@@ -10,6 +10,28 @@ html, body {
     overflow: hidden;
 }
 
+.inference {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    position: absolute;
+    cursor: grab;
+    background-color: #ffffff;
+    padding: 8px;
+    min-height: 20px;
+    min-width: 100px;
+}
+
+.sequent-blank {
+    color: #00000000;
+    background-color: #cccccc;
+
+    border-radius: 5px;
+}
+
+.sequent-blank:hover {
+    background-color: #eeeeee;
+}
 
 .canvas {
     position: absolute;

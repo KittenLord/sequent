@@ -89,44 +89,35 @@ addEventListener("wheel", e => {
     canvas.style["transform"] = `scale(${scale})`
 });
 
-let div = document.createElement("div");
-div.setAttribute("contenteditable", "true");
-div.setAttribute("type", "text");
-div.style["position"] = "absolute";
-div.style["cursor"] = "grab";
-div.style["background-color"] = "#ffffff";
-div.style["padding"] = "8px";
-div.style["min-height"] = "20px";
-div.style["min-width"] = "100px";
 
-div.innerText = "\\(\\Gamma\\)" 
+let operatorChars = [ "|", "-", "*", "&", "!", "+", "^", ":", "/", "," ]
 
-canvas.append(div);
-mkDragElem(div, false);
+let operators = [
+    [ "|-", 0 ],
+    [ ",", 1 ],
 
-let block = {
-    div: div,
-    tokens: []
-};
+    [ "|", 2 ],
+    [ "+", 2 ],
+    [ "&", 3 ],
+    [ "*", 3 ],
+];
+
+let operatorsLatex = [
+    "\\vdash",
+    ",",
+    "\\lor",
+    "\\land"
+]
 
 const TOKEN_INPUT = 0;
 const TOKEN_LETTER = 1;
 const TOKEN_GREEK = 2;
 const TOKEN_COMMA = 3;
+const TOKEN_OP = 4;
+const TOKEN_LPAREN = 5;
+const TOKEN_RPAREN = 6;
+
 const TOKEN_UNKNOWN = 999;
-
-let currentToken = {
-    type: TOKEN_INPUT,
-    input: "",
-    latex: "",
-};
-currentToken = undefined;
-
-function updateBlock(block) {
-    let inner = block.tokens.map(t => t.latex).join(" ");
-    block.div.innerText = "\\(" + inner + "\\)";
-    MathJax.typeset();
-}
 
 function parseTokenLetterPrime(token, s, str) {
     let c = P.peek(s);
@@ -144,6 +135,34 @@ function parseTokenLetter(s) {
     return parseTokenLetterPrime({ type: TOKEN_GREEK, latex: greekLetters[c] }, s);
 }
 
+function parseTokenOperator(s) {
+    let buf = "";
+    let candidate = undefined;
+    let ambiguitySolved = false;
+    do {
+        buf += P.pop(s);
+        let ops = operators.filter(opp => {
+            let [op, index] = opp;
+            if(op === buf) {
+                candidate = index;
+            }
+            return op.startsWith(buf);
+        });
+
+        if(ops.length === 0) break;
+        if(ops.length === 1) ambiguitySolved = true;
+
+        if(ops.length === 1 && (candidate !== undefined)) break;
+    } while(operatorChars.includes(P.peek(s)));
+
+    if((P.peek(s) === undefined) || (candidate === undefined)) return { type: TOKEN_UNKNOWN, latex: buf };
+
+    return {
+        type: TOKEN_OP,
+        latex: operatorsLatex[candidate]
+    };
+}
+
 function parseToken(s) {
     P.skipWhitespace(s);
     let c = P.peek(s);
@@ -153,11 +172,23 @@ function parseToken(s) {
         return parseTokenLetter(s);
     }
 
-    if(c === ",") {
+    if(operatorChars.includes(c)) {
+        return parseTokenOperator(s);
+    }
+
+    if(c === "(") {
         P.pop(s);
         return {
-            type: TOKEN_COMMA,
-            latex: ","
+            type: TOKEN_LPAREN,
+            latex: "("
+        };
+    }
+
+    if(c === ")") {
+        P.pop(s);
+        return {
+            type: TOKEN_RPAREN,
+            latex: ")"
         };
     }
 
@@ -167,20 +198,19 @@ function parseToken(s) {
     };
 }
 
-function parseMany(s) {
+function parseMany(s, seq) {
     let list = [];
 
     function go() {
         let rest = P.rest(s);
         let token = parseToken(s);
-        console.log(token);
         list.push(token);
         
         if(token.type === TOKEN_UNKNOWN) {
             token.type = TOKEN_INPUT;
             token.input = rest;
             token.latex = rest;
-            currentToken = token;
+            seq.currentToken = token;
             return;
         }
 
@@ -192,7 +222,7 @@ function parseMany(s) {
         else {
             token.type = 0;
             token.input = rest;
-            currentToken = token;
+            seq.currentToken = token;
         }
     }
 
@@ -200,24 +230,136 @@ function parseMany(s) {
     return list;
 }
 
-div.addEventListener("input", e => {
-    e.preventDefault();
-    let data = e.data || e.dataTransfer.getData("text");
-    if(!data) return;
+function mkEmptySequent() {
+    return {
+        tokens: [],
+        currentToken: undefined
+    };
+}
 
-    if(!currentToken) {
-        currentToken = {
-            type: 0,
-            latex: "",
-            input: "",
-        };
-        block.tokens.push(currentToken);
+function sequentInput(div, render) {
+    div.addEventListener("input", e => {
+        e.preventDefault();
+        let data = e.data || e.dataTransfer.getData("text");
+        if(!data) return;
+        if(data.length === 0) return;
+
+        let sequent = div.selectedSequent;
+
+        // TODO: store cursor position instead, currentToken will be to the left
+
+        if(!sequent.currentToken) {
+            sequent.currentToken = {
+                type: 0,
+                latex: "",
+                input: "",
+            };
+            sequent.tokens.push(sequent.currentToken);
+        }
+
+        sequent.currentToken.input += data;
+        sequent.tokens = sequent.tokens.flatMap(t => t.type !== TOKEN_INPUT ? [t] : parseMany(P.mkStream(t.input), sequent));
+
+        sequent.output = sequent.tokens.map(t => t.latex).join(" ");
+        render(div);
+    });
+}
+
+function mkSequentBlock() {
+    let div = document.createElement("div");
+    div.classList.add("inference");
+    div.setAttribute("contenteditable", "true");
+
+    div.sequent = mkEmptySequent();
+    div.selectedSequent = div.sequent;
+
+    function render(div) {
+        if(!div.sequent.output) {
+            div.innerText = String.raw`\(\class{sequent-blank}{AAAAAAAA}\)`
+        }
+        else {
+            div.innerText = String.raw`\(${div.sequent.output}\)`;
+        }
+        MathJax.typeset();
     }
 
-    currentToken.input += data;
+    sequentInput(div, render);
 
-    block.tokens = block.tokens.flatMap(t => t.type !== 0 ? [t] : parseMany(P.mkStream(t.input)));
+    canvas.append(div);
+    mkDragElem(div, false);
+}
 
-    updateBlock(block);
-});
+function premises2latex(amount) {
+    if(amount === 0) {
+        return String.raw`\AxiomC{}\UnaryInfC`;
+    }
+    else if(amount === 1) {
+        return String.raw`\UnaryInfC`;
+    }
+    else if(amount === 2) {
+        return String.raw`\BinaryInfC`;
+    }
+    else if(amount === 3) {
+        return String.raw`\TrinaryInfC`;
+    }
+    else if(amount === 4) {
+        return String.raw`\QuaternaryInfC`;
+    }
+    else if(amount === 5) {
+        return String.raw`\QuinaryInfC`;
+    }
+    else {
+        throw new Error("its joever");
+    }
+}
 
+function mkSequentInference() {
+    let div = document.createElement("div");
+    div.classList.add("inference");
+    div.setAttribute("contenteditable", "true");
+
+    div.premises = [mkEmptySequent(), mkEmptySequent()];
+    div.conclusion = mkEmptySequent();
+    div.selectedSequent = div.conclusion;
+
+    function render(div) {
+        let premisesLatex = div.premises.map((p, i) => {
+            let latex = p.output || "\\class{sequent-blank}{AAAAAAAA}";
+            return `\\AxiomC{$\\class{inference-premise-${i}}{${latex}}$}`;
+        }).join("\n");
+
+        let conclusionCommand = premises2latex(div.premises.length);
+        let conclusionLatex = div.conclusion.output || "\\class{sequent-blank}{AAAAAAAA}";
+
+        let result = "\\(\\begin{prooftree}"
+                   + premisesLatex
+                   + `${conclusionCommand}{$\\class{inference-conclusion}{${conclusionLatex}}$}`
+                   + "\\end{prooftree}\\)";
+        div.innerText = result;
+
+        MathJax.typeset();
+
+        div.premises.map((p, i) => {
+            let divp = div.getElementsByClassName(`inference-premise-${i}`)[0];
+            divp.onclick = () => {
+                div.selectedSequent = div.premises[i];
+            };
+        });
+
+        let divc = div.getElementsByClassName("inference-conclusion")[0];
+        divc.onclick = () => {
+            div.selectedSequent = div.conclusion;
+        }
+    }
+
+    sequentInput(div, render);
+
+    canvas.append(div);
+    mkDragElem(div, false);
+
+    setTimeout(() => {
+        render(div);
+    }, 100);
+}
+
+mkSequentInference();
