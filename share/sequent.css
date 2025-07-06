@@ -1,0 +1,20 @@
+div {
+    all: unset;
+
+    caret-color: transparent;
+}
+
+html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+}
+
+
+.canvas {
+    position: absolute;
+    background-color: #dddddd;
+
+    width: 1000%;
+    height: 1000%;
+}

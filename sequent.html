@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>Sequent</title>
+    <link rel="stylesheet" href="/share/sequent.css">
+    <script>
+        MathJax = {
+            options: {
+                renderActions: {
+                    addMenu: []
+                }
+            },
+            tex: {
+                packages: [ "base", "bussproofs" ]
+            },
+            loader: {
+                load: [ "[tex]/bussproofs" ]
+            }
+        }
+    </script>
+    <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+    <script type="module" src="/share/sequent.js"></script>
+</head>
+<body>
+
+    <div class="canvas">
+    </div>
+
+</body>
+</html>
