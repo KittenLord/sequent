@@ -257,30 +257,46 @@ function parseTokenLetter(s) {
 }
 
 function parseTokenOperator(s) {
-    let buf = "";
-    let candidate = undefined;
-    let ambiguitySolved = false;
-    do {
-        buf += P.pop(s);
-        let ops = operators.filter(opp => {
-            let [op, index] = opp;
-            if(op === buf) {
-                candidate = index;
+    let found = false;
+    let rindex = undefined;
+
+    let buffer = "";
+
+    while(P.peek(s)) {
+        let bufferprime = buffer + P.peek(s);
+        let ops = operators.filter(e => {
+            let [op, index] = e;
+            if(op === bufferprime) {
+                rindex = index;
+                found = true;
             }
-            return op.startsWith(buf);
+            return op.startsWith(bufferprime);
         });
 
-        if(ops.length === 0) break;
-        if(ops.length === 1) ambiguitySolved = true;
+        if(ops.length === 0) {
+            break;
+        }
 
-        if(ops.length === 1 && (candidate !== undefined)) break;
-    } while(operatorChars.includes(P.peek(s)));
+        P.pop(s);
+        buffer = bufferprime;
 
-    if((P.peek(s) === undefined) || (candidate === undefined)) return { type: TOKEN_UNKNOWN, latex: buf };
+        if(ops.length === 1 && ops[0][0] === bufferprime) {
+            break;
+        }
+    }
+
+    if(found) {
+        return {
+            type: TOKEN_OP,
+            latex: operatorsLatex[rindex]
+        };
+    }
+
+    // TODO: if not found, should parse the longest sequence of operator chars
 
     return {
-        type: TOKEN_OP,
-        latex: operatorsLatex[candidate]
+        type: TOKEN_UNKNOWN,
+        latex: buffer
     };
 }
 
@@ -382,6 +398,9 @@ function sequentInput(div, render) {
         sequent.tokens = sequent.tokens.flatMap(t => t.type !== TOKEN_INPUT ? [t] : parseMany(P.mkStream(t.input), sequent));
 
         sequent.output = sequent.tokens.map(t => t.latex).join(" ");
+
+        console.log(sequent.tokens);
+
         render(div);
     });
 }
