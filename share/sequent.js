@@ -110,10 +110,18 @@ function mkDragElem(elem, isCanvas) {
         if(e.button !== 0) return;
         if(doingDrag) return;
         doingDrag = true;
-        elem.focus();
+
+        if(elem !== document.activeElement) {
+            document.activeElement.blur();
+        }
+        if(!isCanvas) {
+            elem.focus();
+        }
 
         e.preventDefault();
+
         offset = v_add(v_sub(getClientMouse(e), getTopLeft(elem)), isCanvas ? v_0() : getTopLeft(canvas));
+
         document.addEventListener("mousemove", doDrag);
     }
 
@@ -239,6 +247,7 @@ const TOKEN_LPAREN = 5;
 const TOKEN_RPAREN = 6;
 
 const TOKEN_UNKNOWN = 999;
+const TOKEN_INITIAL = 1000;
 
 function parseTokenLetterPrime(token, s, str) {
     let c = P.peek(s);
@@ -303,7 +312,12 @@ function parseTokenOperator(s) {
 function parseToken(s) {
     P.skipWhitespace(s);
     let c = P.peek(s);
-    if(!c) return undefined;
+
+    // TODO: this is fishy
+    if(!c) return {
+        type: TOKEN_UNKNOWN,
+        latex: ""
+    };
 
     if(isAlphaE(c)) {
         return parseTokenLetter(s);
@@ -347,62 +361,86 @@ function parseMany(s, seq) {
             token.type = TOKEN_INPUT;
             token.input = rest;
             token.latex = rest;
-            seq.currentToken = token;
+            token.latex = `\\class{sequent-unfinished}{${token.latex}}`;
             return;
         }
 
         P.skipWhitespace(s);
 
         if(P.peek(s)) {
-            go();
+            return go();
         }
         else {
-            token.type = 0;
+            token.type = TOKEN_INPUT;
             token.input = rest;
-            seq.currentToken = token;
+            token.latex = `\\class{sequent-unfinished}{${token.latex}}`;
+            return;
         }
     }
 
     go();
+
+    seq.cursor += list.length - 1;
     return list;
 }
 
 function mkEmptySequent() {
     return {
-        tokens: [],
-        currentToken: undefined
+        tokens: [ { type: TOKEN_INITIAL, latex: "" } ],
+        cursor: 0
     };
 }
 
-function sequentInput(div, render) {
-    div.addEventListener("input", e => {
+function renderSequent(sequent, data, isEditing) {
+    if(sequent.tokens[sequent.cursor].type !== TOKEN_INPUT) {
+        sequent.tokens.splice(sequent.cursor + 1, 0, { type: TOKEN_INPUT, latex: "", input: "" });
+        sequent.cursor += 1;
+    }
+
+    console.log(sequent);
+
+    sequent.tokens[sequent.cursor].input += data;
+    sequent.tokens = sequent.tokens.flatMap(t => t.type !== TOKEN_INPUT ? [t] : parseMany(P.mkStream(t.input), sequent));
+
+    if(!isEditing) {
+        sequent.tokens = sequent.tokens.filter(t => t.type !== TOKEN_INPUT || t.input);
+        sequent.cursor = Math.min(sequent.cursor, sequent.tokens.length - 1);
+    }
+
+    let cursorLatex = isEditing ? "\\class{sequent-cursor}{}" : "";
+    sequent.output = sequent.tokens.map(t => t.latex + (t === sequent.tokens[sequent.cursor] ? cursorLatex : "")).join(" ");
+}
+
+function setupSequentInput(div, render) {
+    function onInput(e) {
         e.preventDefault();
         let data = e.data || e.dataTransfer.getData("text");
         if(!data) return;
         if(data.length === 0) return;
 
-        let sequent = div.selectedSequent;
-
-        // TODO: store cursor position instead, currentToken will be to the left
-
-        if(!sequent.currentToken) {
-            sequent.currentToken = {
-                type: 0,
-                latex: "",
-                input: "",
-            };
-            sequent.tokens.push(sequent.currentToken);
-        }
-
-        sequent.currentToken.input += data;
-        sequent.tokens = sequent.tokens.flatMap(t => t.type !== TOKEN_INPUT ? [t] : parseMany(P.mkStream(t.input), sequent));
-
-        sequent.output = sequent.tokens.map(t => t.latex).join(" ");
-
-        console.log(sequent.tokens);
-
+        if(!div.selectedSequent) div.selectedSequent = div.defaultSelectedSequent;
+        renderSequent(div.selectedSequent, data, true);
         render(div);
-    });
+    }
+
+    function onFocus(e) {
+        div.classList.add("inference-focus");
+        if(!div.selectedSequent) return;
+        renderSequent(div.selectedSequent, "", true);
+        render(div);
+    }
+
+    function onBlur(e) {
+        div.classList.remove("inference-focus");
+        if(!div.selectedSequent) return;
+        renderSequent(div.selectedSequent, "", false);
+        render(div);
+        div.selectedSequent = undefined;
+    }
+
+    div.addEventListener("input", onInput);
+    div.addEventListener("focus", onFocus);
+    div.addEventListener("blur", onBlur);
 }
 
 function mkSequentBlock() {
@@ -411,7 +449,7 @@ function mkSequentBlock() {
     div.setAttribute("contenteditable", "true");
 
     div.sequent = mkEmptySequent();
-    div.selectedSequent = div.sequent;
+    div.defaultSelectedSequent = div.sequent;
 
     function render(div) {
         if(!div.sequent.output) {
@@ -423,7 +461,7 @@ function mkSequentBlock() {
         MathJax.typeset();
     }
 
-    sequentInput(div, render);
+    setupSequentInput(div, render);
 
     canvas.append(div);
     mkDragElem(div, false);
@@ -466,7 +504,42 @@ function mkSequentInference() {
 
     div.premises = [mkEmptySequent()];
     div.conclusion = mkEmptySequent();
-    div.selectedSequent = div.conclusion;
+    div.defaultSelectedSequent = div.conclusion;
+
+    let math  = document.createElement("div");
+    math.classList.add("inference-math");
+    div.append(math);
+
+    let slide = document.createElement("div");
+    slide.setAttribute("contenteditable", "false");
+    slide.classList.add("inference-slide");
+    div.append(slide);
+
+    let slidePlus = document.createElement("div");
+    slidePlus.classList.add("inference-slide-item");
+    slide.append(slidePlus);
+    slidePlus.style["padding"] = "3px 5px 5px 3px";
+    let slidePlusText = document.createElement("p");
+    slidePlus.append(slidePlusText);
+    slidePlusText.innerText = "+";
+    slidePlus.onclick = e => {
+        if(div.premises.length >= 5) return;
+        div.premises.push(mkEmptySequent());
+        render(div);
+    };
+
+    let slideMinus = document.createElement("div");
+    slideMinus.classList.add("inference-slide-item");
+    slide.append(slideMinus);
+    slideMinus.style["padding"] = "3px 5px 5px 3px";
+    let slideMinusText = document.createElement("p");
+    slideMinus.append(slideMinusText);
+    slideMinusText.innerText = "-";
+    slideMinus.onclick = e => {
+        if(div.premises.length <= 0) return;
+        div.premises.splice(div.premises.length - 1, 1);
+        render(div);
+    }
 
     function render(div) {
         let premisesLatex = div.premises.map((p, i) => {
@@ -481,24 +554,29 @@ function mkSequentInference() {
                    + premisesLatex
                    + `${conclusionCommand}{$\\class{inference-conclusion}{${conclusionLatex}}$}`
                    + "\\end{prooftree}\\)";
-        div.innerText = result;
+        math.innerText = result;
 
         MathJax.typeset();
 
         div.premises.map((p, i) => {
             let divp = div.getElementsByClassName(`inference-premise-${i}`)[0];
             divp.onclick = () => {
+                console.log("CLICK");
+                div.blur();
                 div.selectedSequent = div.premises[i];
+                div.focus();
             };
         });
 
         let divc = div.getElementsByClassName("inference-conclusion")[0];
         divc.onclick = () => {
+            div.blur();
             div.selectedSequent = div.conclusion;
+            div.focus();
         }
     }
 
-    sequentInput(div, render);
+    setupSequentInput(div, render);
 
     canvas.append(div);
     mkDragElem(div, false);
