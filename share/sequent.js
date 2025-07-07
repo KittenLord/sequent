@@ -64,6 +64,10 @@ function getTopLeft(elem) {
     return xy(elem.getBoundingClientRect().left, elem.getBoundingClientRect().top);
 }
 
+function getBottomRight(elem) {
+    return xy(elem.getBoundingClientRect().right, elem.getBoundingClientRect().bottom);
+}
+
 function v_add(v, w) {
     return xy(v.x + w.x, v.y + w.y);
 }
@@ -78,6 +82,22 @@ function v_scale(v, s) {
 
 function v_0() {
     return xy(0, 0);
+}
+
+function lerp(t, a, b) {
+    return b*t + a*(1 - t);
+}
+
+function invlerp(x, a, b) {
+    return (x - a) / (b - a);
+}
+
+function v_lerp(t, v, w) {
+    return xy(lerp(t.x, v.x, w.x), lerp(t.y, v.y, w.y));
+}
+
+function v_invlerp(x, v, w) {
+    return xy(invlerp(x.x, v.x, w.x), invlerp(x.y, v.y, w.y));
 }
 
 function mkDragElem(elem, isCanvas) {
@@ -174,7 +194,20 @@ addEventListener("wheel", e => {
     scale += -e.deltaY * 0.001;
     if(scale < 0.2) scale = 0.2;
     if(scale > 2) scale = 2;
+
+    let mousePos = getClientMouse(e);
+    let tl = getTopLeft(canvas);
+    let br = getBottomRight(canvas);
+
+    let t = v_invlerp(mousePos, tl, br);
+
     canvas.style["transform"] = `scale(${scale})`
+
+    tl = getTopLeft(canvas);
+    br = getBottomRight(canvas);
+    let r = v_lerp(t, tl, br);
+    let dir = v_sub(mousePos, r);
+    setPos(canvas, v_add(tl, dir), 1);
 });
 
 
