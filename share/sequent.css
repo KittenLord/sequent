@@ -4,6 +4,26 @@ div {
     caret-color: transparent;
 }
 
+.context-menu {
+    position: absolute;
+    background-color: #ffffff;
+    display: flex;
+    flex-direction: column;
+}
+
+.context-menu-item {
+    background-color: #ffffff;
+    padding: 5px;
+
+    p {
+        margin: 0;
+    }
+}
+
+.context-menu-item:hover {
+    background-color: #eeeeee;
+}
+
 html, body {
     margin: 0;
     height: 100%;

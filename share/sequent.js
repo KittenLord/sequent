@@ -44,35 +44,69 @@ function isAlphaE(c) {
     return /^[A-Z]$/i.test(c);
 }
 
+function setPos(elem, v, s) {
+    elem.style.left = (v.x / s) + "px";
+    elem.style.top = (v.y / s) + "px";
+}
+
+function xy(X, Y) {
+    return {
+        x: X,
+        y: Y
+    };
+}
+
+function getClientMouse(e) {
+    return xy(e.clientX, e.clientY);
+}
+
+function getTopLeft(elem) {
+    return xy(elem.getBoundingClientRect().left, elem.getBoundingClientRect().top);
+}
+
+function v_add(v, w) {
+    return xy(v.x + w.x, v.y + w.y);
+}
+
+function v_sub(v, w) {
+    return xy(v.x - w.x, v.y - w.y);
+}
+
+function v_scale(v, s) {
+    return xy(v.x * s, v.y * s);
+}
+
+function v_0() {
+    return xy(0, 0);
+}
+
 function mkDragElem(elem, isCanvas) {
-    let offX, offY;
+    let offset;
 
     elem.addEventListener("mousedown", startDrag);
     elem.addEventListener("mouseup", stopDrag);
 
     function startDrag(e) {
+        if(e.button !== 0) return;
         if(doingDrag) return;
         doingDrag = true;
         elem.focus();
 
         e.preventDefault();
-        offX = e.clientX - elem.getBoundingClientRect().left + (isCanvas ? 0 : canvas.getBoundingClientRect().left);
-        offY = e.clientY - elem.getBoundingClientRect().top  + (isCanvas ? 0 : canvas.getBoundingClientRect().top);
-        // elem.classList.add("dragging");
+        offset = v_add(v_sub(getClientMouse(e), getTopLeft(elem)), isCanvas ? v_0() : getTopLeft(canvas));
         document.addEventListener("mousemove", doDrag);
     }
 
     function doDrag(e) {
         e.preventDefault();
-        let x = (e.clientX - offX) / (isCanvas ? 1 : scale);
-        let y = (e.clientY - offY) / (isCanvas ? 1 : scale);
-        elem.style.left = x + "px";
-        elem.style.top = y + "px";
+        let s = isCanvas ? 1 : scale;
+        let v = v_sub(getClientMouse(e), offset);
+        setPos(elem, v, s);
     }
 
     function stopDrag(e) {
+        if(e.button !== 0) return;
         doingDrag = false;
-        // div.classList.remove("dragging");
         document.removeEventListener("mousemove", doDrag);
     }
 }
@@ -82,6 +116,60 @@ canvas.style["transform-origin"] = "0 0";
 let scale = 1;
 mkDragElem(canvas, true);
 
+let cm = undefined;
+canvas.oncontextmenu = e => {
+    e.preventDefault();
+
+    console.log(e.clientX);
+    console.log(e.clientY);
+
+    if(cm !== undefined) {
+        cm.remove();
+        cm = undefined;
+    }
+
+    cm = document.createElement("div");
+    cm.classList.add("context-menu");
+    document.body.append(cm);
+
+    // TODO: prevent going off-screen
+    let pos = getClientMouse(e);
+    let spawnPos = v_sub(pos, getTopLeft(canvas));
+    setPos(cm, pos, 1);
+
+    let buttonBlock = document.createElement("div");
+    buttonBlock.classList.add("context-menu-item");
+    cm.append(buttonBlock);
+    let buttonBlockText = document.createElement("p");
+    buttonBlock.append(buttonBlockText);
+    buttonBlockText.innerText = "Create Block";
+    buttonBlock.onclick = e => {
+        let block = mkSequentBlock();
+        setPos(block, spawnPos, scale);
+    };
+
+    let buttonInference = document.createElement("div");
+    buttonInference.classList.add("context-menu-item");
+    cm.append(buttonInference);
+    let buttonInferenceText = document.createElement("p");
+    buttonInference.append(buttonInferenceText);
+    buttonInferenceText.innerText = "Create Inference";
+    buttonInference.onclick = e => {
+        let inference = mkSequentInference();
+        setPos(inference, spawnPos, scale);
+    };
+}
+
+onmousedown = e => {
+    if(e.button !== 0) return;
+    setTimeout(() => {
+        if(cm !== undefined) {
+            cm.remove();
+            cm = undefined;
+        }
+    }, 500);
+};
+
 addEventListener("wheel", e => {
     scale += -e.deltaY * 0.001;
     if(scale < 0.2) scale = 0.2;
@@ -90,7 +178,7 @@ addEventListener("wheel", e => {
 });
 
 
-let operatorChars = [ "|", "-", "*", "&", "!", "+", "^", ":", "/", "," ]
+let operatorChars = [ "!", "%", "^", "&", "*", "-", "+", "=", "/", "?", ":", "|", ",", "." ]
 
 let operators = [
     [ "|-", 0 ],
@@ -287,6 +375,12 @@ function mkSequentBlock() {
 
     canvas.append(div);
     mkDragElem(div, false);
+
+    setTimeout(() => {
+        render(div);
+    }, 100);
+
+    return div;
 }
 
 function premises2latex(amount) {
@@ -318,7 +412,7 @@ function mkSequentInference() {
     div.classList.add("inference");
     div.setAttribute("contenteditable", "true");
 
-    div.premises = [mkEmptySequent(), mkEmptySequent()];
+    div.premises = [mkEmptySequent()];
     div.conclusion = mkEmptySequent();
     div.selectedSequent = div.conclusion;
 
@@ -360,6 +454,6 @@ function mkSequentInference() {
     setTimeout(() => {
         render(div);
     }, 100);
-}
 
-mkSequentInference();
+    return div;
+}
