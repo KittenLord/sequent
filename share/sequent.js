@@ -38,6 +38,73 @@ let greekLetters = {
     "W": "\\Omega "
 };
 
+function mkStreamT(tokens) {
+    let index = 0;
+    if(tokens.length > 0 && tokens[0].type == TOKEN_INITIAL) index = 1;
+    return { tokens: tokens, index: index };
+}
+
+function peekT(s) {
+    if(s.index >= s.tokens.length) return { type: TOKEN_EOF };
+    return s.tokens[s.index];
+}
+
+function popT(s) {
+    let token = peekT(s);
+    if(token.type !== TOKEN_EOF) s.index += 1;
+    return token;
+}
+
+// TODO: figure out error reporting
+
+function parseExpression(s) {
+    if(peekT(s).type === TOKEN_INITIAL) popT(s);
+    let expr = parseExpressionP(s, -9999, false);
+    if(peekT(s).type !== TOKEN_EOF) return undefined;
+    return expr;
+}
+
+function parseExpressionP(s, p, r) {
+    let lhs = parseExpressionLeaf(s);
+
+    while(true) {
+        let binop = peekT(s);
+        if(binop.type !== TOKEN_OP) return lhs;
+        let op = operators[binop.op];
+        if(!op.isBinop) return lhs;
+        console.log(r + " | " + op.precedence + " | " + p);
+        if((r && op.precedence < p) || (!r && op.precedence <= p)) return lhs;
+        popT(s);
+
+        let rhs = parseExpressionP(s, op.precedence, !op.isLeft);
+        let lhsi = lhs;
+        lhs = { lhs: lhsi, op: op, rhs: rhs };
+    }
+
+    return lhs;
+}
+
+function parseExpressionLeaf(s) {
+    let expr = parseExpressionLeafInner(s);
+    return expr;
+}
+
+function parseExpressionLeafInner(s) {
+    let t = popT(s);
+
+    if(t.type == TOKEN_LETTER) return t;
+    if(t.type == TOKEN_GREEK) return t;
+
+    if(t.type == TOKEN_LPAREN) {
+        let expr = parseExpression(s);
+        if(peekT(s).type === TOKEN_RPAREN) {
+            popT(s);
+            return expr;
+        }
+        return undefined;
+    }
+}
+
 let doingDrag = false;
 
 function isAlphaE(c) {
@@ -148,9 +215,6 @@ let cm = undefined;
 canvas.oncontextmenu = e => {
     e.preventDefault();
 
-    console.log(e.clientX);
-    console.log(e.clientY);
-
     if(cm !== undefined) {
         cm.remove();
         cm = undefined;
@@ -219,9 +283,9 @@ addEventListener("wheel", e => {
 });
 
 
-let operatorChars = [ "!", "%", "^", "&", "*", "-", "+", "=", "/", "?", ":", "|", ",", "." ]
+let operatorChars = [ "!", "%", "^", "&", "*", "-", "+", "=", "/", "?", ":", "|", ",", ".", "<", ">", "_" ];
 
-let operators = [
+let operatorInputs = [
     [ "|-", 0 ],
     [ ",", 1 ],
 
@@ -229,25 +293,73 @@ let operators = [
     [ "+", 2 ],
     [ "&", 3 ],
     [ "*", 3 ],
+
+    [ "!", 4 ],
+    [ "->", 5 ],
+    [ "!!", 6 ]
 ];
 
-let operatorsLatex = [
-    "\\vdash",
-    ",",
-    "\\lor",
-    "\\land"
-]
+let operators = [
+    {
+        i: 0,
+        isBinop: true,
+        isLeft: true,
+        precedence: 0,
+        latex: "\\vdash"
+    },
+    {
+        i: 1,
+        isBinop: true,
+        isLeft: true,
+        precedence: 1,
+        latex: ","
+    },
+    { 
+        i: 2,
+        isBinop: true,
+        isLeft: true,
+        precedence: 10,
+        latex: "\\lor"
+    },
+    {
+        i: 3,
+        isBinop: true,
+        isLeft: true,
+        precedence: 20,
+        latex: "\\land"
+    },
+    {
+        i: 4,
+        isBinop: false,
+        isLeft: true,
+        precedence: 20,
+        latex: "\\lnot"
+    },
+    {
+        i: 5,
+        isBinop: true,
+        isLeft: false,
+        precedence: 30,
+        latex: "\\to"
+    },
+    {
+        i: 6,
+        isBinop: false,
+        isLeft: false,
+        latex: "^\\perp"
+    },
+];
 
 const TOKEN_INPUT = 0;
 const TOKEN_LETTER = 1;
 const TOKEN_GREEK = 2;
-const TOKEN_COMMA = 3;
-const TOKEN_OP = 4;
-const TOKEN_LPAREN = 5;
-const TOKEN_RPAREN = 6;
+const TOKEN_OP = 3;
+const TOKEN_LPAREN = 4;
+const TOKEN_RPAREN = 5;
 
 const TOKEN_UNKNOWN = 999;
 const TOKEN_INITIAL = 1000;
+const TOKEN_EOF = 1001;
 
 function parseTokenLetterPrime(token, s, str) {
     let c = P.peek(s);
@@ -273,7 +385,7 @@ function parseTokenOperator(s) {
 
     while(P.peek(s)) {
         let bufferprime = buffer + P.peek(s);
-        let ops = operators.filter(e => {
+        let ops = operatorInputs.filter(e => {
             let [op, index] = e;
             if(op === bufferprime) {
                 rindex = index;
@@ -297,7 +409,8 @@ function parseTokenOperator(s) {
     if(found) {
         return {
             type: TOKEN_OP,
-            latex: operatorsLatex[rindex]
+            op: rindex,
+            latex: operators[rindex].latex
         };
     }
 
@@ -349,7 +462,7 @@ function parseToken(s) {
     };
 }
 
-function parseMany(s, seq) {
+function parseMany(s, seq, isEditing) {
     let list = [];
 
     function go() {
@@ -370,7 +483,7 @@ function parseMany(s, seq) {
         if(P.peek(s)) {
             return go();
         }
-        else {
+        else if(isEditing) {
             token.type = TOKEN_INPUT;
             token.input = rest;
             token.latex = `\\class{sequent-unfinished}{${token.latex}}`;
@@ -397,15 +510,15 @@ function renderSequent(sequent, data, isEditing) {
         sequent.cursor += 1;
     }
 
-    console.log(sequent);
-
     sequent.tokens[sequent.cursor].input += data;
-    sequent.tokens = sequent.tokens.flatMap(t => t.type !== TOKEN_INPUT ? [t] : parseMany(P.mkStream(t.input), sequent));
+    sequent.tokens = sequent.tokens.flatMap(t => t.type !== TOKEN_INPUT ? [t] : parseMany(P.mkStream(t.input), sequent, isEditing));
 
     if(!isEditing) {
         sequent.tokens = sequent.tokens.filter(t => t.type !== TOKEN_INPUT || t.input);
         sequent.cursor = Math.min(sequent.cursor, sequent.tokens.length - 1);
     }
+
+    console.log(parseExpression(mkStreamT(sequent.tokens)));
 
     let cursorLatex = isEditing ? "\\class{sequent-cursor}{}" : "";
     sequent.output = sequent.tokens.map(t => t.latex + (t === sequent.tokens[sequent.cursor] ? cursorLatex : "")).join(" ");
@@ -446,6 +559,7 @@ function setupSequentInput(div, render) {
 function mkSequentBlock() {
     let div = document.createElement("div");
     div.classList.add("inference");
+    div.classList.add("inference-math");
     div.setAttribute("contenteditable", "true");
 
     div.sequent = mkEmptySequent();
@@ -561,7 +675,6 @@ function mkSequentInference() {
         div.premises.map((p, i) => {
             let divp = div.getElementsByClassName(`inference-premise-${i}`)[0];
             divp.onclick = () => {
-                console.log("CLICK");
                 div.blur();
                 div.selectedSequent = div.premises[i];
                 div.focus();
