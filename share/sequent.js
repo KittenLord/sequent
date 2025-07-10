@@ -211,17 +211,13 @@ canvas.style["transform-origin"] = "0 0";
 let scale = 1;
 canvas.style["transform"] = `scale(${scale})`;
 mkDragElem(canvas, true);
+let inferenceRules = [];
 
-let cm = undefined;
+let popup = undefined;
 canvas.oncontextmenu = e => {
     e.preventDefault();
 
-    if(cm !== undefined) {
-        cm.remove();
-        cm = undefined;
-    }
-
-    cm = document.createElement("div");
+    let cm = document.createElement("div");
     cm.classList.add("context-menu");
     document.body.append(cm);
 
@@ -249,19 +245,38 @@ canvas.oncontextmenu = e => {
         let inference = mkSequentInference();
         setPos(inference, spawnPos, scale);
     });
+
+    createCMButton("Create Prooftree", () => {
+        let tree = mkSequentProoftree();
+        setPos(tree, spawnPos, scale);
+    });
+
+    setPopup(cm);
+}
+
+function killExistingPopup() {
+    if(popup !== undefined) {
+        popup.remove();
+        popup = undefined;
+    }
+}
+
+function setPopup(p) {
+    killExistingPopup();
+    popup = p;
+    popup.lives = 2;
 }
 
 onmouseup = e => {
     setTimeout(() => {
-        if(e.button !== 0) return;
-        if(cm !== undefined) {
-            cm.remove();
-            cm = undefined;
-        }
-    })
+        if(!popup) return;
+        popup.lives -= 1;
+        if(popup.lives <= 0) killExistingPopup();
+    });
 };
 
 addEventListener("wheel", e => {
+    killExistingPopup();
     let minScale = 0.1;
     let maxScale = 3;
     scale += -e.deltaY * 0.001;
@@ -506,13 +521,7 @@ function mkEmptySequent() {
     };
 }
 
-function renderSequent(sequent, data, isEditing) {
-    if(sequent.tokens[sequent.cursor].type !== TOKEN_INPUT) {
-        sequent.tokens.splice(sequent.cursor + 1, 0, { type: TOKEN_INPUT, latex: "", input: "" });
-        sequent.cursor += 1;
-    }
-
-    sequent.tokens[sequent.cursor].input += data;
+function renderSequent(sequent, isEditing) {
     sequent.tokens = sequent.tokens.flatMap(t => t.type !== TOKEN_INPUT ? [t] : parseMany(P.mkStream(t.input), sequent, isEditing));
 
     if(!isEditing) {
@@ -526,6 +535,50 @@ function renderSequent(sequent, data, isEditing) {
     sequent.output = sequent.tokens.map(t => t.latex + (t === sequent.tokens[sequent.cursor] ? cursorLatex : "")).join(" ");
 }
 
+function inputSequent(sequent, data) {
+    if(sequent.tokens[sequent.cursor].type !== TOKEN_INPUT) {
+        sequent.tokens.splice(sequent.cursor + 1, 0, { type: TOKEN_INPUT, latex: "", input: "" });
+        sequent.cursor += 1;
+    }
+
+    sequent.tokens[sequent.cursor].input += data;
+}
+
+function editSequent(sequent, e) {
+    console.log(sequent.cursor);
+    if(e.key === "ArrowLeft") {
+        sequent.cursor -= 1;
+        if(sequent.cursor >= sequent.tokens.length) sequent.cursor = sequent.tokens.length - 1;
+        if(sequent.cursor < 0) sequent.cursor = 0;
+    }
+    else if(e.key === "ArrowRight") {
+        sequent.cursor += 1;
+        if(sequent.cursor >= sequent.tokens.length) sequent.cursor = sequent.tokens.length - 1;
+        if(sequent.cursor < 0) sequent.cursor = 0;
+    }
+    else if(e.key === "Backspace") {
+        if(sequent.cursor <= 0) return;
+        let token = sequent.tokens[sequent.cursor];
+        if(token.type === TOKEN_INPUT && token.input.length > 1) {
+            token.input = token.input.slice(0, token.input.length - 1);
+        }
+        else {
+            sequent.tokens.splice(sequent.cursor, 1);
+            sequent.cursor -= 1;
+        }
+    }
+    else if(e.key === "Delete") {
+        if(sequent.cursor >= sequent.tokens.length - 1) return;
+        let token = sequent.tokens[sequent.cursor + 1];
+        if(token.type === TOKEN_INPUT && token.input.length > 1) {
+            token.input = token.input.slice(1, token.input.length);
+        }
+        else {
+            sequent.tokens.splice(sequent.cursor + 1, 1);
+        }
+    }
+}
+
 function setupSequentInput(div, render) {
     function onInput(e) {
         e.preventDefault();
@@ -534,21 +587,29 @@ function setupSequentInput(div, render) {
         if(data.length === 0) return;
 
         if(!div.selectedSequent) div.selectedSequent = div.defaultSelectedSequent;
-        renderSequent(div.selectedSequent, data, true);
+        inputSequent(div.selectedSequent, data);
+        renderSequent(div.selectedSequent, true);
+        render(div);
+    }
+
+    function onKeyDown(e) {
+        if(!div.selectedSequent) return;
+        editSequent(div.selectedSequent, e);
+        renderSequent(div.selectedSequent, true);
         render(div);
     }
 
     function onFocus(e) {
         div.classList.add("inference-focus");
         if(!div.selectedSequent) return;
-        renderSequent(div.selectedSequent, "", true);
+        renderSequent(div.selectedSequent, true);
         render(div);
     }
 
     function onBlur(e) {
         div.classList.remove("inference-focus");
         if(!div.selectedSequent) return;
-        renderSequent(div.selectedSequent, "", false);
+        renderSequent(div.selectedSequent, false);
         render(div);
         div.selectedSequent = undefined;
     }
@@ -556,6 +617,7 @@ function setupSequentInput(div, render) {
     div.addEventListener("input", onInput);
     div.addEventListener("focus", onFocus);
     div.addEventListener("blur", onBlur);
+    div.addEventListener("keydown", onKeyDown);
 }
 
 function mkSequentBlock() {
@@ -587,24 +649,24 @@ function mkSequentBlock() {
     return div;
 }
 
-function premises2latex(amount) {
+function premises2latex(amount, label) {
     if(amount === 0) {
-        return "\\AxiomC{}\UnaryInfC";
+        return `\\AxiomC{}${label}\\UnaryInfC`;
     }
     else if(amount === 1) {
-        return "\\UnaryInfC";
+        return `${label}\\UnaryInfC`;
     }
     else if(amount === 2) {
-        return "\\BinaryInfC";
+        return `${label}\\BinaryInfC`;
     }
     else if(amount === 3) {
-        return "\\TrinaryInfC";
+        return `${label}\\TrinaryInfC`;
     }
     else if(amount === 4) {
-        return "\\QuaternaryInfC";
+        return `${label}\\QuaternaryInfC`;
     }
     else if(amount === 5) {
-        return "\\QuinaryInfC";
+        return `${label}\\QuinaryInfC`;
     }
     else {
         throw new Error("its joever");
@@ -666,13 +728,13 @@ function mkSequentInference() {
         }).join("\n");
 
         let inferenceNameLatex = div.inferenceName.output || `\\class{sequent-blank}{${blankShort}}`;
+        let label = `\\RightLabel{$\\class{inference-name}{${inferenceNameLatex}}$}`
 
-        let conclusionCommand = premises2latex(div.premises.length);
+        let conclusionCommand = premises2latex(div.premises.length, label);
         let conclusionLatex = div.conclusion.output || `\\class{sequent-blank}{${blankLong}}`;
 
         let result = "\\(\\begin{prooftree}"
                    + premisesLatex
-                   + `\\RightLabel{$\\class{inference-name}{${inferenceNameLatex}}$}`
                    + `${conclusionCommand}{$\\class{inference-conclusion}{${conclusionLatex}}$}`
                    + "\\end{prooftree}\\)";
         math.innerText = result;
@@ -701,6 +763,111 @@ function mkSequentInference() {
             div.selectedSequent = div.inferenceName;
             div.focus();
         }
+    }
+
+    setupSequentInput(div, render);
+
+    canvas.append(div);
+    mkDragElem(div, false);
+
+    render(div);
+    inferenceRules.push(div);
+
+    return div;
+}
+
+function replicate(n, f) {
+    return Array.from({ length: n }, () => f());
+}
+
+function mkSequentProoftree() {
+    let div = document.createElement("div");
+    div.classList.add("inference");
+    // div.setAttribute("contenteditable", "true");
+
+    // TODO: make this bidirectional
+
+    function mkEmptyNode() {
+        return { conclusion: mkEmptySequent(), premises: [], inferenceName: mkEmptySequent() };
+    }
+
+    div.root = mkEmptyNode();
+
+    let math  = document.createElement("div");
+    math.classList.add("inference-math");
+    div.append(math);
+
+    function selectInference(e, node) {
+        let picker = document.createElement("div");
+        picker.classList.add("context-menu");
+        document.body.append(picker);
+
+        // TODO: prevent going off-screen
+        let pos = getClientMouse(e);
+        setPos(picker, pos, 1);
+
+        function createPickerButton(inference) {
+            let pickerButton = document.createElement("div");
+            pickerButton.classList.add("context-menu-item");
+            picker.append(pickerButton);
+
+            let latex = inference.inferenceName.output || `\\class{sequent-blank}{${blankShort}}`;
+            pickerButton.innerText = `\\(${latex}\\)`;
+            pickerButton.onclick = e => {
+                node.inferenceName.tokens = inference.inferenceName.tokens;
+                node.premises = replicate(inference.premises.length, () => mkEmptyNode());
+                console.log(node.premises);
+                renderSequent(node.inferenceName, false);
+                render(div);
+            };
+        }
+
+        inferenceRules.map(ir => {
+            createPickerButton(ir);
+        });
+
+        MathJax.typeset();
+        setPopup(picker);
+    }
+
+    function renderOne(node, layer, events) {
+        let premisesLatex = "";
+        node.premises.map((p, i) => {
+            premisesLatex += renderOne(p, layer + "_" + i, events);
+        });
+
+        function addEvent(c, e) {
+            events.push({ c: c, e: e });
+        }
+
+        let labelClass = `inference-name-${layer}`;
+        let inferenceNameLatex = node.inferenceName.output || `\\class{sequent-blank}{${blankShort}}`;
+        let label = `\\RightLabel{$\\class{${labelClass}}{${inferenceNameLatex}}$}`;
+        addEvent(labelClass, (e, o) => {
+            selectInference(e, node);
+        });
+
+        let conclusionCommand = premises2latex(node.premises.length, label);
+        let conclusionLatex = node.conclusion.output || `\\class{sequent-blank}{${blankLong}}`;
+
+        let result = premisesLatex
+                   + `${conclusionCommand}{$\\class{inference-conclusion}{${conclusionLatex}}$}`;
+        return result;
+    }
+
+    function render(div) {
+        let events = [];
+        let result = "\\(\\begin{prooftree}"
+                   + renderOne(div.root, "0", events)
+                   + "\\end{prooftree}\\)";
+        math.innerText = result;
+
+        MathJax.typeset();
+
+        events.map(e => {
+            let o = math.getElementsByClassName(e.c)[0];
+            o.onclick = x => e.e(x, o);
+        });
     }
 
     setupSequentInput(div, render);
