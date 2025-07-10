@@ -209,6 +209,7 @@ function mkDragElem(elem, isCanvas) {
 let canvas = document.getElementsByClassName("canvas")[0];
 canvas.style["transform-origin"] = "0 0";
 let scale = 1;
+canvas.style["transform"] = `scale(${scale})`;
 mkDragElem(canvas, true);
 
 let cm = undefined;
@@ -229,43 +230,44 @@ canvas.oncontextmenu = e => {
     let spawnPos = v_sub(pos, getTopLeft(canvas));
     setPos(cm, pos, 1);
 
-    let buttonBlock = document.createElement("div");
-    buttonBlock.classList.add("context-menu-item");
-    cm.append(buttonBlock);
-    let buttonBlockText = document.createElement("p");
-    buttonBlock.append(buttonBlockText);
-    buttonBlockText.innerText = "Create Block";
-    buttonBlock.onclick = e => {
+    function createCMButton(text, onClick) {
+        let cmButton = document.createElement("div");
+        cmButton.classList.add("context-menu-item");
+        cm.append(cmButton);
+        let cmText = document.createElement("p");
+        cmButton.append(cmText);
+        cmText.innerText = text;
+        cmButton.onclick = onClick;
+    }
+
+    createCMButton("Create Block", () => {
         let block = mkSequentBlock();
         setPos(block, spawnPos, scale);
-    };
+    });
 
-    let buttonInference = document.createElement("div");
-    buttonInference.classList.add("context-menu-item");
-    cm.append(buttonInference);
-    let buttonInferenceText = document.createElement("p");
-    buttonInference.append(buttonInferenceText);
-    buttonInferenceText.innerText = "Create Inference";
-    buttonInference.onclick = e => {
+    createCMButton("Create Inference", () => {
         let inference = mkSequentInference();
         setPos(inference, spawnPos, scale);
-    };
+    });
 }
 
-onmousedown = e => {
-    if(e.button !== 0) return;
+onmouseup = e => {
     setTimeout(() => {
+        if(e.button !== 0) return;
         if(cm !== undefined) {
             cm.remove();
             cm = undefined;
         }
-    }, 500);
+    })
 };
 
 addEventListener("wheel", e => {
+    let minScale = 0.1;
+    let maxScale = 3;
     scale += -e.deltaY * 0.001;
-    if(scale < 0.2) scale = 0.2;
-    if(scale > 2) scale = 2;
+    if(scale < minScale) scale = minScale;
+    if(scale > maxScale) scale = maxScale;
+    console.log(scale);
 
     let mousePos = getClientMouse(e);
     let tl = getTopLeft(canvas);
@@ -567,7 +569,7 @@ function mkSequentBlock() {
 
     function render(div) {
         if(!div.sequent.output) {
-            div.innerText = String.raw`\(\class{sequent-blank}{AAAAAAAA}\)`
+            div.innerText = String.raw`\(\class{sequent-blank}{${blankLong}}\)`
         }
         else {
             div.innerText = String.raw`\(${div.sequent.output}\)`;
@@ -580,36 +582,37 @@ function mkSequentBlock() {
     canvas.append(div);
     mkDragElem(div, false);
 
-    setTimeout(() => {
-        render(div);
-    }, 100);
+    render(div);
 
     return div;
 }
 
 function premises2latex(amount) {
     if(amount === 0) {
-        return String.raw`\AxiomC{}\UnaryInfC`;
+        return "\\AxiomC{}\UnaryInfC";
     }
     else if(amount === 1) {
-        return String.raw`\UnaryInfC`;
+        return "\\UnaryInfC";
     }
     else if(amount === 2) {
-        return String.raw`\BinaryInfC`;
+        return "\\BinaryInfC";
     }
     else if(amount === 3) {
-        return String.raw`\TrinaryInfC`;
+        return "\\TrinaryInfC";
     }
     else if(amount === 4) {
-        return String.raw`\QuaternaryInfC`;
+        return "\\QuaternaryInfC";
     }
     else if(amount === 5) {
-        return String.raw`\QuinaryInfC`;
+        return "\\QuinaryInfC";
     }
     else {
         throw new Error("its joever");
     }
 }
+
+let blankLong = "AAAAAAAA";
+let blankShort = "AA";
 
 function mkSequentInference() {
     let div = document.createElement("div");
@@ -618,6 +621,7 @@ function mkSequentInference() {
 
     div.premises = [mkEmptySequent()];
     div.conclusion = mkEmptySequent();
+    div.inferenceName = mkEmptySequent();
     div.defaultSelectedSequent = div.conclusion;
 
     let math  = document.createElement("div");
@@ -657,15 +661,18 @@ function mkSequentInference() {
 
     function render(div) {
         let premisesLatex = div.premises.map((p, i) => {
-            let latex = p.output || "\\class{sequent-blank}{AAAAAAAA}";
+            let latex = p.output || `\\class{sequent-blank}{${blankLong}}`;
             return `\\AxiomC{$\\class{inference-premise-${i}}{${latex}}$}`;
         }).join("\n");
 
+        let inferenceNameLatex = div.inferenceName.output || `\\class{sequent-blank}{${blankShort}}`;
+
         let conclusionCommand = premises2latex(div.premises.length);
-        let conclusionLatex = div.conclusion.output || "\\class{sequent-blank}{AAAAAAAA}";
+        let conclusionLatex = div.conclusion.output || `\\class{sequent-blank}{${blankLong}}`;
 
         let result = "\\(\\begin{prooftree}"
                    + premisesLatex
+                   + `\\RightLabel{$\\class{inference-name}{${inferenceNameLatex}}$}`
                    + `${conclusionCommand}{$\\class{inference-conclusion}{${conclusionLatex}}$}`
                    + "\\end{prooftree}\\)";
         math.innerText = result;
@@ -687,6 +694,13 @@ function mkSequentInference() {
             div.selectedSequent = div.conclusion;
             div.focus();
         }
+
+        let divn = div.getElementsByClassName("inference-name")[0];
+        divn.onclick = () => {
+            div.blur();
+            div.selectedSequent = div.inferenceName;
+            div.focus();
+        }
     }
 
     setupSequentInput(div, render);
@@ -694,9 +708,7 @@ function mkSequentInference() {
     canvas.append(div);
     mkDragElem(div, false);
 
-    setTimeout(() => {
-        render(div);
-    }, 100);
+    render(div);
 
     return div;
 }
