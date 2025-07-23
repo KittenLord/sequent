@@ -55,52 +55,136 @@ function popT(s) {
     return token;
 }
 
+function isTokenOp(token, opIndex) {
+    if(token.type !== TOKEN_OP) return false;
+    if(token.op !== opIndex) return false;
+    return true;
+} 
+
 // TODO: figure out error reporting
 
-function parseExpression(s) {
-    if(peekT(s).type === TOKEN_INITIAL) popT(s);
-    let expr = _parseExpression(s);
+function mkExprBinop(opToken, lhs, rhs) {
+    return { type: EXPR_BINOP, lhs: lhs, op: operators[opToken.op], opT: opToken, rhs: rhs };
+}
+
+function mkExprListop(op, list) {
+    return { type: EXPR_LISTOP, op: operators[op], opT: mkTokenOp(op), list: list };
+}
+
+function mkTokenOp(index) {
+    return { type: TOKEN_OP, op: index, latex: operators[index].latex };
+}
+
+function parseExpressionSequent(s) {
+    let lhs = { type: EXPR_EMPTY };
+    let rhs = { type: EXPR_EMPTY };
+
+    if(peekT(s).type === TOKEN_EOF) return undefined;
+
+    if(!isTokenOp(peekT(s), OP_TURNSTILE)) {
+        lhs = parseExpressionSequentSide(s);
+        if(!lhs) return undefined;
+    }
+
+    if(!isTokenOp(peekT(s), OP_TURNSTILE)) return undefined;
+    popT(s);
+
+    if(peekT(s).type !== TOKEN_EOF) {
+        rhs = parseExpressionSequentSide(s);
+        if(!rhs) return undefined;
+    }
+
+    console.log("REST");
+    console.log(peekT(s));
     if(peekT(s).type !== TOKEN_EOF) return undefined;
+
+    return mkExprBinop(mkTokenOp(OP_TURNSTILE), lhs, rhs);
+}
+
+function parseExpressionSequentSide(s) {
+    let list = [];
+    while(true) {
+        let expr = parseExpression(s, true, false);
+        if(!expr) return undefined;
+
+        list.push(expr);
+
+        // if(lhs === undefined) {
+        //     lhs = expr;
+        //     console.log("RESET");
+        // }
+        // else {
+        //     lhs = mkExprBinop(mkTokenOp(OP_COMMA), lhs, expr);
+        // }
+
+        console.log(peekT(s));
+        if(!isTokenOp(peekT(s), OP_COMMA)) break;
+        popT(s);
+    }
+
+    return mkExprListop(OP_COMMA, list);
+}
+
+function parseExpression(s, allowGreekLetters, seal) {
+    if(peekT(s).type === TOKEN_INITIAL) popT(s);
+    let expr = _parseExpression(s, allowGreekLetters);
+    if(seal && peekT(s).type !== TOKEN_EOF) return undefined;
     return expr;
 }
 
-function _parseExpression(s) {
-    let expr = parseExpressionP(s, -9999, false);
+function _parseExpression(s, allowGreekLetters) {
+    let expr = parseExpressionP(s, -9999, false, allowGreekLetters);
     return expr;
 }
 
-function parseExpressionP(s, p, r) {
-    let lhs = parseExpressionLeaf(s);
+function parseExpressionP(s, p, r, allowGreekLetters) {
+    let [lhs, hadGreekLetters] = parseExpressionLeaf(s, allowGreekLetters);
+    if(!lhs) return undefined;
 
     while(true) {
         let binop = peekT(s);
         if(binop.type !== TOKEN_OP) return lhs;
         let op = operators[binop.op];
+
+        if(op.index === OP_COMMA || op.index === OP_TURNSTILE) return lhs;
         if(!op.isBinop) return lhs;
+
+        // NOTE: can't use binary ops with lists
+        if(hadGreekLetters) return undefined;
+
         if((r && op.precedence < p) || (!r && op.precedence <= p)) return lhs;
         popT(s);
 
         let rhs = parseExpressionP(s, op.precedence, !op.isLeft);
-        let lhsi = lhs;
-        lhs = { type: EXPR_BINOP, lhs: lhsi, op: op, opT: binop, rhs: rhs };
+        if(!rhs) return undefined;
+
+        lhs = mkExprBinop(binop, lhs, rhs);
     }
 
     return lhs;
 }
 
-function parseExpressionLeaf(s) {
-    let expr = parseExpressionLeafInner(s);
-    return expr;
+function parseExpressionLeaf(s, allowGreekLetters) {
+    let expr = parseExpressionLeafInner(s, allowGreekLetters);
+    let hadGreekLetters = expr?.type === TOKEN_GREEK;
+
+    // TODO: parse unary operators
+
+    return [expr, hadGreekLetters];
 }
 
-function parseExpressionLeafInner(s) {
+function parseExpressionLeafInner(s, allowGreekLetters) {
     let t = popT(s);
 
     if(t.type === TOKEN_LETTER) return t;
-    if(t.type === TOKEN_GREEK) return t;
+
+    if(t.type === TOKEN_GREEK) {
+        if(!allowGreekLetters) return undefined;
+        return t;
+    }
 
     if(t.type === TOKEN_LPAREN) {
-        let expr = _parseExpression(s);
+        let expr = _parseExpression(s, allowGreekLetters);
 
         if(peekT(s).type === TOKEN_RPAREN) {
             popT(s);
@@ -113,48 +197,162 @@ function parseExpressionLeafInner(s) {
     return undefined;
 }
 
+function combineMatches(a, b) {
+    if(!a || !b) return undefined;
+    let x = {};
+
+    for(let k in a) { x[k] = a[k]; }
+
+    for(let k in b) {
+        if(k in x) {
+            return undefined;
+        }
+        x[k] = b[k];
+    }
+
+    return x;
+}
+
+function scanExpression() {
+
+}
+
+function scanInference() {
+
+}
+
+function exprHasGreek(expr) {
+    if(expr.type === TOKEN_LETTER) return false;
+    if(expr.type === TOKEN_GREEK) return true;
+    if(expr.type === EXPR_BINOP) return exprHasGreek(expr.lhs) || exprHasGreek(expr.rhs);
+    if(expr.type === EXPR_LISTOP) return expr.list.some(e => exprHasGreek(e));
+    return undefined;
+}
+
 function matchExpression(ref, match) {
     if(ref.type === TOKEN_LETTER) {
         let val = {};
+        // TODO: use some id instead of latex
         val[ref.latex] = match;
         return val;
     }
     else if(ref.type === EXPR_BINOP) {
         if(match.type !== EXPR_BINOP) return undefined;
-        if(ref.op.i !== match.op.i) return undefined;
+        if(ref.op.index !== match.op.index) return undefined;
         let lhs = matchExpression(ref.lhs, match.lhs);
         let rhs = matchExpression(ref.rhs, match.rhs);
-        if(!lhs || !rhs) return undefined;
 
-        for(let key in lhs) {
-            if(key in rhs) return undefined;
-            rhs[key] = lhs[key];
+        return combineMatches(lhs, rhs);
+    }
+    else if(ref.type === EXPR_LISTOP) {
+        if(match.type !== EXPR_LISTOP) return undefined;
+        // TODO: after matching set the chosen match and don't recalculate it (and allow user to change it)
+
+        // Matched list does not have enough elements
+        let exprsInRef = ref.list.filter(e => !exprHasGreek(e)).length;
+        if(exprsInRef > match.list.length) return undefined;
+
+        // Matched list has too many elements, and reference list does not have a list expression
+        if(exprsInRef < match.list.length && !ref.list.some(e => exprHasGreek(e))) return undefined;
+
+        ref.list.map(elem => {
+            elem.matchLength = 1;
+        });
+
+        let sum = ref.list.reduce((sum, elem) => sum + elem.matchLength, 0);
+
+        if(sum !== match.list.length) {
+            let increment = Math.sign(match.list.length - sum);
+            let times = Math.abs(match.list.length - sum);
+            let list = ref.list.filter(e => exprHasGreek(e));
+
+            for(let i = 0; i < times; i++) {
+                list[i % list.length].matchLength += increment;
+            }
         }
 
-        return rhs;
+        let skip = 0;
+        let matches = ref.list.map(e => {
+            if(e.type === TOKEN_LETTER) {
+                let val = {};
+                val[e.latex] = match.list.slice(skip, skip + 1)[0];
+                skip += 1;
+                return val;
+            } 
+            else if(exprHasGreek(e)) {
+                let val = {};
+                val[e.latex] = mkExprListop(OP_COMMA, match.list.slice(skip, skip + e.matchLength));
+                skip += e.matchLength;
+                return val;
+            }
+        });
+
+        return matches.reduce((total, m) => {
+            return combineMatches(total, m);
+        }, {});
     }
 }
 
 function substExpression(ref, dict) {
-    if(ref.type === TOKEN_LETTER) {
+    if(ref.type === TOKEN_LETTER || ref.type === TOKEN_GREEK) {
         let val = dict[ref.latex];
-        if(!val) return { type: TOKEN_LETTER, latex: "???" };
+        if(!val) return { type: ref.type, latex: "???" };
         return val;
     }
     else if(ref.type === EXPR_BINOP) {
         let lhs = substExpression(ref.lhs, dict);
-        let rhs = substExpression(ref.lhs, dict);
-        return { type: EXPR_BINOP, lhs: lhs, op: ref.op, rhs: rhs };
+        let rhs = substExpression(ref.rhs, dict);
+        return mkExprBinop(ref.opT, lhs, rhs);
+    }
+    else if(ref.type === EXPR_LISTOP) {
+        let newList = mkExprListop(ref.op.index, ref.list);
+
+        newList.list = newList.list.flatMap(elem => {
+            let subst = substExpression(elem, dict);
+            if(subst.type === EXPR_LISTOP) return subst.list;
+            return [subst];
+        });
+
+        return newList;
     }
 }
 
-function unrollExpression(expr) {
+function _unrollExpression(expr, precedence, opIsRight, isRightSide) {
     if(expr.type === TOKEN_LETTER) {
         return [expr];
     }
     else if(expr.type === EXPR_BINOP) {
-        return unrollExpression(expr.lhs).concat([expr.opT], unrollExpression(expr.rhs));
+        let op = expr.op;
+
+        let lhs = _unrollExpression(expr.lhs, op.precedence, !op.isLeft, false);
+        let rhs = _unrollExpression(expr.rhs, op.precedence, !op.isLeft, true);
+        let result = [ ...lhs, expr.opT, ...rhs ];
+
+        // TODO: make sure somewhere down the line that this actually fucking works
+        if(
+            false
+            || (opIsRight && isRightSide && op.precedence < precedence)
+            || (opIsRight && !isRightSide && op.precedence <= precedence)
+            || (!opIsRight && isRightSide && op.precedence <= precedence)
+            || (!opIsRight && !isRightSide && op.precedence < precedence)
+        )
+        {
+            result = [ mkTokenLPAREN(), ...result, mkTokenRPAREN() ];
+        }
+
+        return result;
     }
+    else if(expr.type === EXPR_LISTOP) {
+        return expr.list.flatMap((e, i) => {
+            let list = _unrollExpression(e, expr.op.precedence, !expr.op.isLeft, false);
+            if(i < expr.list.length - 1) list.push(expr.opT);
+            return list;
+        });
+    }
+}
+
+function unrollExpression(expr) {
+    return _unrollExpression(expr, -999, false, false);
 }
 
 let doingDrag = false;
@@ -367,58 +565,64 @@ let operatorInputs = [
     [ "!!", 6 ]
 ];
 
+const OP_TURNSTILE = 0;
+const OP_COMMA = 1;
 let operators = [
     {
-        i: 0,
+        index: OP_TURNSTILE,
         isBinop: true,
         isLeft: true,
         precedence: 0,
         latex: "\\vdash"
     },
     {
-        i: 1,
+        index: OP_COMMA,
         isBinop: true,
         isLeft: true,
         precedence: 1,
         latex: ","
     },
     { 
-        i: 2,
+        index: 2,
         isBinop: true,
         isLeft: true,
         precedence: 10,
         latex: "\\lor"
     },
     {
-        i: 3,
+        index: 3,
         isBinop: true,
         isLeft: true,
         precedence: 20,
         latex: "\\land"
     },
     {
-        i: 4,
+        index: 4,
         isBinop: false,
         isLeft: true,
         precedence: 20,
         latex: "\\lnot"
     },
     {
-        i: 5,
+        index: 5,
         isBinop: true,
         isLeft: false,
         precedence: 30,
         latex: "\\to"
     },
     {
-        i: 6,
+        index: 6,
         isBinop: false,
         isLeft: false,
         latex: "^\\perp"
     },
 ];
 
-const EXPR_BINOP = 1001;
+const EXPR_BINOP = 2001;
+const EXPR_EMPTY = 2002;
+
+// NOTE: the only instance of this is comma (for now and hopefully forever)
+const EXPR_LISTOP = 2004;
 
 const TOKEN_INPUT = 0;
 const TOKEN_LETTER = 1;
@@ -477,11 +681,7 @@ function parseTokenOperator(s) {
     }
 
     if(found) {
-        return {
-            type: TOKEN_OP,
-            op: rindex,
-            latex: operators[rindex].latex
-        };
+        return mkTokenOp(rindex);
     }
 
     // TODO: if not found, should parse the longest sequence of operator chars
@@ -490,6 +690,20 @@ function parseTokenOperator(s) {
         type: TOKEN_UNKNOWN,
         latex: buffer
     };
+}
+
+function mkTokenLPAREN() {
+    return {
+        type: TOKEN_LPAREN,
+        latex: "("
+    }
+}
+
+function mkTokenRPAREN() {
+    return {
+        type: TOKEN_RPAREN,
+        latex: ")"
+    }
 }
 
 function parseToken(s) {
@@ -512,18 +726,12 @@ function parseToken(s) {
 
     if(c === "(") {
         P.pop(s);
-        return {
-            type: TOKEN_LPAREN,
-            latex: "("
-        };
+        return mkTokenLPAREN();
     }
 
     if(c === ")") {
         P.pop(s);
-        return {
-            type: TOKEN_RPAREN,
-            latex: ")"
-        };
+        return mkTokenRPAREN();
     }
 
     return {
@@ -584,6 +792,13 @@ function getCursor(seq) {
     return seq.tokens[seq.cursor];
 }
 
+const cursorLatex = "\\class{sequent-cursor}{}";
+
+function renderToken(token, cursor) {
+    let result = token.latex + (cursor ? cursorLatex : "");
+    return result;
+}
+
 function renderSequent(sequent, isEditing) {
     sequent.tokens = sequent.tokens.flatMap(t => t.type !== TOKEN_INPUT ? [t] : parseMany(P.mkStream(t.input), sequent, isEditing));
 
@@ -592,13 +807,8 @@ function renderSequent(sequent, isEditing) {
         setCursor(sequent, sequent.tokens.length);
     }
 
-    let cursorLatex = isEditing ? "\\class{sequent-cursor}{}" : "";
-
-    sequent.output = sequent.tokens.map(t => t.latex + (t === getCursor(sequent) ? cursorLatex : "")).join(" ");
-
-    console.log("RENDER");
-    console.log(sequent.tokens);
-    sequent.expr = parseExpression(mkStreamT(sequent.tokens));
+    sequent.output = sequent.tokens.map(t => renderToken(t, isEditing && t === getCursor(sequent))).join(" ");
+    sequent.expr = parseExpressionSequent(mkStreamT(sequent.tokens));
     console.log(sequent.expr);
 }
 
@@ -644,7 +854,7 @@ function editSequent(sequent, e) {
 function setupSequentInput(div, render) {
     function onInput(e) {
         e.preventDefault();
-        let data = e.data || e.dataTransfer.getData("text");
+        let data = e.data || e.dataTransfer?.getData("text");
         if(!data) return;
         if(data.length === 0) return;
 
@@ -885,21 +1095,17 @@ function mkSequentProoftree() {
 
                 node.premises = replicate(inference.premises.length, () => mkEmptyNode());
 
-                console.log(inference.conclusion.expr);
-                console.log(node.conclusion.expr);
-                console.log(node.conclusion.tokens);
-
                 let conclusion = inference.conclusion.expr;
+
                 let match = matchExpression(conclusion, node.conclusion.expr);
 
                 node.premises.map((p, i) => {
                     let expr = substExpression(inference.premises[i].expr, match);
-                    p.conclusion.tokens = unrollExpression(expr);
-                    renderSequent(p.conclusion, false);
 
-                    console.log("GENERATED");
+                    p.conclusion.tokens = unrollExpression(expr);
                     console.log(p.conclusion.tokens);
-                    console.log(p.conclusion.expr);
+
+                    renderSequent(p.conclusion, false);
                 });
 
                 render(div);
@@ -910,7 +1116,7 @@ function mkSequentProoftree() {
             createPickerButton(ir);
         });
 
-        MathJax.typeset([div]);
+        MathJax.typeset([picker]);
         setPopup(picker);
     }
 
