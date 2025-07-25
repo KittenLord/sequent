@@ -264,6 +264,7 @@ function exprHasGreek(expr) {
     return undefined;
 }
 
+// TODO: just need to gradually improve the algorithm for better ux
 function matchAssignDefaultEnumeration(ref, match) {
     // Matched list does not have enough elements
     let exprsInRef = ref.list.filter(e => !exprHasGreek(e)).length;
@@ -299,7 +300,7 @@ function matchAssignDefaultEnumeration(ref, match) {
     });
 }
 
-function matchExpression(ref, match) {
+function matchExpression(ref, match, lhs) {
     if(ref.type === TOKEN_LETTER) {
         let val = {};
         // TODO: use some id instead of latex
@@ -309,8 +310,8 @@ function matchExpression(ref, match) {
     else if(ref.type === EXPR_BINOP) {
         if(match.type !== EXPR_BINOP) return undefined;
         if(ref.op.index !== match.op.index) return undefined;
-        let lhs = matchExpression(ref.lhs, match.lhs);
-        let rhs = matchExpression(ref.rhs, match.rhs);
+        let lhs = matchExpression(ref.lhs, match.lhs, true);
+        let rhs = matchExpression(ref.rhs, match.rhs, false);
 
         return combineMatches(lhs, rhs, false);
     }
@@ -322,6 +323,11 @@ function matchExpression(ref, match) {
         }
 
         // TODO: validate matchExpr/matchClass
+
+        match.list.map((m, i) => {
+            let x = lhs ? "l" : "r";
+            m.matchOrder = x + "" + i;
+        });
 
         let singleExprs = match.list.filter(e => !exprHasGreek(e.matchExpr));
         let greekExprs = match.list.filter(e => exprHasGreek(e.matchExpr));
@@ -338,17 +344,24 @@ function matchExpression(ref, match) {
             gm[key].list.push(e);
         });
 
-        console.log(singleExprs);
-        console.log(greekExprs);
-
         return combineMatches(sm, gm);
     }
 }
 
 function substExpression(ref, dict) {
-    if(ref.type === TOKEN_LETTER || ref.type === TOKEN_GREEK) {
+    if(!dict) return undefined;
+
+    if(ref.type === TOKEN_LETTER) {
         let val = dict[ref.latex];
+
+        // TODO: input missing terms
         if(!val) return { type: ref.type, latex: "???" };
+
+        return cloneExpression(val);
+    }
+    if(ref.type === TOKEN_GREEK) {
+        let val = dict[ref.latex];
+        if(!val) return mkExprListop(OP_COMMA, []);
         return val;
     }
     else if(ref.type === EXPR_BINOP) {
@@ -361,11 +374,35 @@ function substExpression(ref, dict) {
 
         newList.list = newList.list.flatMap(elem => {
             let subst = substExpression(elem, dict);
-            if(subst.type === EXPR_LISTOP) return subst.list;
-            return [subst];
+            if(subst.type === EXPR_LISTOP) {
+                subst.list.map(s => {
+                    s.matchClass = elem.matchClass;
+                    s.matchExpr = elem;
+                })
+                return subst.list;
+            }
+            else {
+                subst.matchClass = elem.matchClass;
+                subst.matchExpr = elem;
+                return [subst];
+            }
         });
 
         return newList;
+    }
+}
+
+function cloneExpression(expr) {
+    if(expr.type === TOKEN_LETTER || expr.type === TOKEN_GREEK) {
+        return { type: expr.type, latex: expr.latex };
+    }
+    else if(expr.type === EXPR_BINOP) {
+        let lhs = cloneExpression(expr.lhs);
+        let rhs = cloneExpression(expr.rhs);
+        return mkExprBinop(mkTokenOp(expr.op.index), lhs, rhs);
+    }
+    else if(expr.type === EXPR_LISTOP) {
+        return mkExprListop(expr.op.index, expr.list.map(e => cloneExpression(e)));
     }
 }
 
@@ -405,9 +442,19 @@ function _unrollExpressionRaw(expr, precedence, opIsRight, isRightSide) {
 
 function _unrollExpression(expr, precedence, opIsRight, isRightSide) {
     let u = _unrollExpressionRaw(expr, precedence, opIsRight, isRightSide);
+
     if(expr.matchClass !== undefined) {
-        u = [ { type: TOKEN_IGNORE, latex: `\\class{inference-match-${expr.matchClass}}{` }, ...u, { type: TOKEN_IGNORE, latex: "}" } ]
+        let lt = `\\class{inference-match-${expr.matchClass}}{`
+        let rt = "}"
+
+        if(expr.matchOrder !== undefined) {
+            lt = lt + `\\class{inference-match-order-${expr.matchOrder}}{`;
+            rt = "}" + rt;
+        }
+
+        u = [ { type: TOKEN_IGNORE, latex: lt }, ...u, { type: TOKEN_IGNORE, latex: rt } ]
     }
+
     return u;
 }
 
@@ -841,10 +888,11 @@ function parseMany(s, seq, isEditing) {
     return list;
 }
 
-function mkEmptySequent() {
+function mkEmptySequent(locked) {
     return {
         tokens: [ { type: TOKEN_INITIAL, latex: "" } ],
-        cursor: 0
+        cursor: 0,
+        locked,
     };
 }
 
@@ -1130,7 +1178,7 @@ function replicate(n, f) {
 }
 
 function mkEmptyNode() {
-    return { conclusion: mkEmptySequent(), premises: [], inferenceName: mkEmptySequent() };
+    return { premiseOfAnotherConclusion: mkEmptySequent(true), conclusion: mkEmptySequent(true), premises: [], inferenceName: mkEmptySequent() };
 }
 
 function mkSequentProoftree() {
@@ -1143,11 +1191,33 @@ function mkSequentProoftree() {
     div.inferenceConfig = undefined;
 
     div.rootNode = mkEmptyNode();
-    div.defaultSelectedSequent = div.rootNode.conclusion;
+    div.rootNode.premiseOfAnotherConclusion.locked = false;
+    div.defaultSelectedSequent = div.rootNode.premiseOfAnotherConclusion;
 
     let math = document.createElement("div");
     math.classList.add("inference-math");
     div.append(math);
+
+    function rematch(inference, node) {
+        if(node.conclusion.expr === undefined) {
+            node.conclusion.expr = cloneExpression(node.premiseOfAnotherConclusion.expr);
+        }
+
+        div.rootNode.premiseOfAnotherConclusion.locked = true;
+
+        let match = matchExpression(inference.conclusion.expr, node.conclusion.expr);
+        renderSequent(node.conclusion, false);
+
+        // TODO: error if match is undefined
+
+        node.premises.map((p, i) => {
+            if(!match) return;
+            let expr = substExpression(inference.premises[i].expr, match);
+            if(!expr) return;
+            p.premiseOfAnotherConclusion.expr = expr;
+            // renderSequent(p.premiseOfAnotherConclusion, false);
+        });
+    }
 
     function selectInference(e, node) {
         let picker = document.createElement("div");
@@ -1172,18 +1242,7 @@ function mkSequentProoftree() {
 
                 node.premises = replicate(inference.premises.length, () => mkEmptyNode());
 
-                let match = matchExpression(inference.conclusion.expr, node.conclusion.expr);
-                node.conclusion.locked = true;
-                renderSequent(node.conclusion, false);
-
-                // TODO: error if match is undefined
-
-                node.premises.map((p, i) => {
-                    let expr = substExpression(inference.premises[i].expr, match);
-                    p.conclusion.tokens = unrollExpression(expr);
-                    renderSequent(p.conclusion, false);
-                });
-
+                rematch(inference, node);
                 render(div);
             };
         }
@@ -1196,15 +1255,151 @@ function mkSequentProoftree() {
         setPopup(picker);
     }
 
-    function renderOne(node, layer, events) {
+    function openPicker(e, o, node, labelClass, doRender, conclusionClass) {
+        if(e) {
+            e.preventDefault();
+            e.stopPropagation();
+        }
+
+        if(div.inferenceConfig) {
+            div.inferenceConfig.remove();
+            div.inferenceConfig = undefined;
+            render(div);
+            return;
+        }
+
+        // TODO: i don't think this check is enough actually
+        if(!node.inference) return;
+
+        let inferenceConfig = document.createElement("div");
+        div.inferenceConfig = inferenceConfig;
+        inferenceConfig.classList.add("inference");
+        inferenceConfig.classList.add("inference-math");
+        canvas.append(inferenceConfig);
+
+        
+
+        let premisesLatex = node.inference.premises.map((p, i) => {
+            p.locked = true;
+            renderSequent(p, false);
+            p.locked = false;
+
+            let latex = p.output || `\\class{sequent-blank}{${blankLong}}`;
+            return `\\AxiomC{$\\class{inference-premise-${i}}{${latex}}$}`;
+        }).join("\n");
+
+        node.inference.conclusion.locked = true;
+        renderSequent(node.inference.conclusion, false);
+        node.inference.conclusion.locked = false;
+
+        let conclusionCommand = premises2latex(node.inference.premises.length, "");
+        let conclusionLatex = node.inference.conclusion.output || `\\class{sequent-blank}{${blankLong}}`;
+
+        let result = "\\(\\begin{prooftree}"
+                   + premisesLatex
+                   + `${conclusionCommand}{$\\class{inference-conclusion}{${conclusionLatex}}$}`
+                   + "\\end{prooftree}\\)";
+        inferenceConfig.innerText = result;
+
+
+
+        MathJax.typeset([inferenceConfig]);
+
+        let tlref = getTopLeft(o);
+        let brref = getBottomRight(o);
+
+        let tldst = getTopLeft(inferenceConfig);
+        let brdst = getBottomRight(inferenceConfig);
+
+        let ty = tldst.y + ((tlref.y + brref.y) - (tldst.y + brdst.y)) / 2;
+        let tx = getBottomRight(div).x + (10 * scale);
+
+        setPos(inferenceConfig, screenToCanvas(xy(tx, ty)), 1);
+
+        function switchConclusions(fn) {
+            let oldPremise = node.premiseOfAnotherConclusion;
+            renderSequent(node.conclusion, false);
+            node.premiseOfAnotherConclusion = node.conclusion;
+
+            fn();
+
+            node.premiseOfAnotherConclusion = oldPremise;
+        }
+
+        if(doRender) {
+            switchConclusions(() => render(div));
+        }
+
+        function setColorOnMatch(elem, match) {
+            let hue = (match * 100) % 360;
+            elem.style["color"] = `hsl(${hue}, 50%, 10%)`;
+            elem.style["background-color"] = `hsl(${hue}, 70%, 95%)`;
+            elem.style["border"] = `2px solid hsl(${hue}, 70%, 65%)`;
+            elem.style["border-radius"] = "3px";
+            elem.style["padding"] = "4px 0 4px 0";
+        }
+
+        let selectedMatch = undefined;
+        let colorClasses = [ conclusionClass ];
+        node.premises.map((e, i) => {
+            colorClasses.push(conclusionClass + "_" + i);
+        });
+
+        node.inference.enumeration.map(({ expr, match }) => {
+            let className = `inference-match-${match}`;
+            let colorSearch = colorClasses.map(cc => {
+                return `.${cc} .${className}`;
+            }).join(", ");
+            
+            Array.prototype.map.call(inferenceConfig.getElementsByClassName(className), elem => {
+                setColorOnMatch(elem, match)
+
+                elem.onclick = e => {
+                    console.log(expr, match);
+                    selectedMatch = { expr, match };
+                };
+            });
+
+            Array.prototype.map.call(div.querySelectorAll(colorSearch), elem => {
+                setColorOnMatch(elem, match);
+            });
+        });
+
+        // NOTE: assume expr is turnstile binop
+        let exprs = [].concat(node.conclusion.expr.lhs.list, node.conclusion.expr.rhs.list);
+        console.log("EXPRS");
+        console.log(exprs);
+
+        exprs.map(expr => {
+            console.log(expr.matchOrder);
+            Array.prototype.map.call(div.querySelectorAll(`.${conclusionClass} .inference-match-order-${expr.matchOrder}`), elem => {
+                elem.onclick = e => {
+                    console.log("HELLO");
+                    if(!selectedMatch) return;
+
+                    console.log(expr.matchOrder);
+
+                    expr.matchExpr = cloneExpression(selectedMatch.expr);
+                    expr.matchClass = selectedMatch.match;
+
+                    addEvent(labelClass, false, (e, o) => openPicker(e, o, node, labelClass, false, conclusionClass), true);
+                    rematch(node.inference, node);
+                    switchConclusions(() => render(div));
+                }
+            });
+        });
+    }
+
+    let events = [];
+    function addEvent(c, side, e, instant) {
+        events.push({ c: c, e: e, side: side, instant });
+    }
+
+    function renderOne(node, layer) {
         let premisesLatex = "";
         node.premises.map((p, i) => {
             premisesLatex += renderOne(p, layer + "_" + i, events);
         });
-
-        function addEvent(c, side, e) {
-            events.push({ c: c, e: e, side: side });
-        }
 
         let labelClass = `inference-name-${layer}`;
         let inferenceNameLatex = node.inferenceName.output || `\\class{sequent-blank}{${blankShort}}`;
@@ -1214,63 +1409,17 @@ function mkSequentProoftree() {
             selectInference(e, node);
         });
 
+        let conclusionClass = `inference-conclusion-${layer}`;
+
         addEvent(labelClass, false, (e, o) => {
-            e.preventDefault();
-            e.stopPropagation();
-
-
-            div.inferenceConfig?.remove();
-
-            // TODO: i don't think this check is enough actually
-            if(!node.inference) return;
-
-            let inferenceConfig = document.createElement("div");
-            div.inferenceConfig = inferenceConfig;
-            inferenceConfig.classList.add("inference");
-            inferenceConfig.classList.add("inference-math");
-            canvas.append(inferenceConfig);
-
-            
-
-            let premisesLatex = node.inference.premises.map((p, i) => {
-                p.tokens = unrollExpression(p.expr);
-                renderSequent(p, false);
-                let latex = p.output || `\\class{sequent-blank}{${blankLong}}`;
-                return `\\AxiomC{$\\class{inference-premise-${i}}{${latex}}$}`;
-            }).join("\n");
-
-            node.inference.conclusion.tokens = unrollExpression(node.inference.conclusion.expr);
-            renderSequent(node.inference.conclusion, false);
-            let conclusionCommand = premises2latex(node.inference.premises.length, "");
-            let conclusionLatex = node.inference.conclusion.output || `\\class{sequent-blank}{${blankLong}}`;
-
-            let result = "\\(\\begin{prooftree}"
-                       + premisesLatex
-                       + `${conclusionCommand}{$\\class{inference-conclusion}{${conclusionLatex}}$}`
-                       + "\\end{prooftree}\\)";
-            inferenceConfig.innerText = result;
-
-
-
-            MathJax.typeset([inferenceConfig]);
-
-            let tlref = getTopLeft(o);
-            let brref = getBottomRight(o);
-
-            let tldst = getTopLeft(inferenceConfig);
-            let brdst = getBottomRight(inferenceConfig);
-
-            let ty = tldst.y + ((tlref.y + brref.y) - (tldst.y + brdst.y)) / 2;
-            let tx = getBottomRight(div).x + (10 * scale);
-
-            setPos(inferenceConfig, screenToCanvas(xy(tx, ty)), 1);
-
-            render(div);
+            openPicker(e, o, node, labelClass, true, conclusionClass);
         });
 
-        let conclusionClass = `inference-conclusion-${layer}`;
         let conclusionCommand = premises2latex(node.premises.length, label);
-        let conclusionLatex = node.conclusion.output || `\\class{sequent-blank}{${blankLong}}`;
+        if(node.premiseOfAnotherConclusion.locked && node.premiseOfAnotherConclusion.expr !== undefined) {
+            renderSequent(node.premiseOfAnotherConclusion, false);
+        }
+        let conclusionLatex = node.premiseOfAnotherConclusion.output || `\\class{sequent-blank}{${blankLong}}`;
 
         let result = premisesLatex
                    + `${conclusionCommand}{$\\class{${conclusionClass}}{${conclusionLatex}}$}`;
@@ -1278,7 +1427,6 @@ function mkSequentProoftree() {
     }
 
     function render(div) {
-        let events = [];
         let result = "\\(\\begin{prooftree}"
                    + renderOne(div.rootNode, "0", events)
                    + "\\end{prooftree}\\)";
@@ -1286,20 +1434,28 @@ function mkSequentProoftree() {
 
         MathJax.typeset([div]);
 
+        events.reverse();
         events.map(e => {
             let o = div.getElementsByClassName(e.c)[0];
-            if(e.side) {
-                o.onclick = x => e.e(x, o);
+            if(!e.instant) {
+                if(e.side) {
+                    o.onclick = x => e.e(x, o);
+                }
+                else {
+                    o.oncontextmenu = x => e.e(x, o);
+                }
             }
             else {
-                o.oncontextmenu = x => e.e(x, o);
+                e.e(undefined, o);
             }
         });
+        events = [];
 
         let o = div.getElementsByClassName("inference-conclusion-0")[0];
         o.onclick = e => {
+            if(div.rootNode.premiseOfAnotherConclusion.locked) return;
             div.blur();
-            div.selectedSequent = div.rootNode.conclusion;
+            div.selectedSequent = div.rootNode.premiseOfAnotherConclusion;
             div.focus();
         }
     }
