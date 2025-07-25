@@ -8,6 +8,18 @@ p {
     margin: 0;
 }
 
+.inference-match-0 {
+    background-color: #ff0000;
+}
+
+.inference-match-1 {
+    background-color: #00ff00;
+}
+
+.inference-match-2 {
+    background-color: #0000ff;
+}
+
 .context-menu {
     position: absolute;
     background-color: #ffffff;

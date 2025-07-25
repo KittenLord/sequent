@@ -45,6 +45,10 @@ function mkStreamT(tokens) {
 }
 
 function peekT(s) {
+    while(s.index < s.tokens.length && s.tokens[s.index].type === TOKEN_IGNORE) {
+        s.index += 1;
+    }
+
     if(s.index >= s.tokens.length) return { type: TOKEN_EOF };
     return s.tokens[s.index];
 }
@@ -94,8 +98,6 @@ function parseExpressionSequent(s) {
         if(!rhs) return undefined;
     }
 
-    console.log("REST");
-    console.log(peekT(s));
     if(peekT(s).type !== TOKEN_EOF) return undefined;
 
     return mkExprBinop(mkTokenOp(OP_TURNSTILE), lhs, rhs);
@@ -109,15 +111,6 @@ function parseExpressionSequentSide(s) {
 
         list.push(expr);
 
-        // if(lhs === undefined) {
-        //     lhs = expr;
-        //     console.log("RESET");
-        // }
-        // else {
-        //     lhs = mkExprBinop(mkTokenOp(OP_COMMA), lhs, expr);
-        // }
-
-        console.log(peekT(s));
         if(!isTokenOp(peekT(s), OP_COMMA)) break;
         popT(s);
     }
@@ -197,14 +190,15 @@ function parseExpressionLeafInner(s, allowGreekLetters) {
     return undefined;
 }
 
-function combineMatches(a, b) {
+function combineMatches(a, b, allowDuplicate) {
     if(!a || !b) return undefined;
     let x = {};
 
     for(let k in a) { x[k] = a[k]; }
 
     for(let k in b) {
-        if(k in x) {
+        // TODO: we might want to check for equality
+        if(!allowDuplicate && k in x) {
             return undefined;
         }
         x[k] = b[k];
@@ -213,12 +207,53 @@ function combineMatches(a, b) {
     return x;
 }
 
-function scanExpression() {
+function exprEqual(a, b) {
+    if(a.type !== b.type) return false;
+    let t = a.type;
 
+    if(t === TOKEN_LETTER || t === TOKEN_GREEK) {
+        return a.latex === b.latex;
+    }
+    else if(t === EXPR_BINOP) {
+        return exprEqual(a.lhs, b.lhs) && a.op.index === b.op.index && exprEqual(a.rhs, b.rhs);
+    }
+    else if(t === EXPR_LISTOP) {
+        throw new Error("we won't be comparing this"); 
+    }
 }
 
-function scanInference() {
+function enumerateSequentExpr(match, expr, matchShared) {
+    if(expr.type !== EXPR_BINOP || expr.op.index !== OP_TURNSTILE) return;
+    if(expr.lhs.type !== EXPR_LISTOP || expr.rhs.type !== EXPR_LISTOP) return;
 
+    function mapMatches(e) {
+        let same = match.find(a => exprEqual(e, a.expr));
+        if(same === undefined) {
+            same = { expr: e, match: matchShared.id++ }
+            match.push(same);
+        }
+        e.matchClass = same.match;
+    }
+
+    expr.lhs.list.map(mapMatches);
+    expr.rhs.list.map(mapMatches);
+
+    return match;
+}
+
+function enumerateInference(inference) {
+    if(inference.conclusion.expr === undefined || inference.premises.some(p => p.expr === undefined))
+        return undefined;
+
+    let matchShared = { id: 0 };
+    let match = [];
+
+    enumerateSequentExpr(match, inference.conclusion.expr, matchShared);
+    inference.premises.map(p => {
+        enumerateSequentExpr(match, p.expr, matchShared);
+    });
+
+    return match;
 }
 
 function exprHasGreek(expr) {
@@ -227,6 +262,41 @@ function exprHasGreek(expr) {
     if(expr.type === EXPR_BINOP) return exprHasGreek(expr.lhs) || exprHasGreek(expr.rhs);
     if(expr.type === EXPR_LISTOP) return expr.list.some(e => exprHasGreek(e));
     return undefined;
+}
+
+function matchAssignDefaultEnumeration(ref, match) {
+    // Matched list does not have enough elements
+    let exprsInRef = ref.list.filter(e => !exprHasGreek(e)).length;
+    if(exprsInRef > match.list.length) return undefined;
+
+    // Matched list has too many elements, and reference list does not have a list expression
+    if(exprsInRef < match.list.length && !ref.list.some(e => exprHasGreek(e))) return undefined;
+
+    ref.list.map(elem => {
+        elem.matchLength = 1;
+    });
+
+    let sum = ref.list.reduce((sum, elem) => sum + elem.matchLength, 0);
+
+    if(sum !== match.list.length) {
+        let increment = Math.sign(match.list.length - sum);
+        let times = Math.abs(match.list.length - sum);
+        let list = ref.list.filter(e => exprHasGreek(e));
+
+        for(let i = 0; i < times; i++) {
+            list[i % list.length].matchLength += increment;
+        }
+    }
+
+    let skip = 0;
+    let matches = ref.list.map(e => {
+        let list = match.list.slice(skip, skip + e.matchLength);
+        skip += e.matchLength;
+        list.map(l => {
+            l.matchClass = e.matchClass;
+            l.matchExpr = e;
+        });
+    });
 }
 
 function matchExpression(ref, match) {
@@ -242,54 +312,36 @@ function matchExpression(ref, match) {
         let lhs = matchExpression(ref.lhs, match.lhs);
         let rhs = matchExpression(ref.rhs, match.rhs);
 
-        return combineMatches(lhs, rhs);
+        return combineMatches(lhs, rhs, false);
     }
     else if(ref.type === EXPR_LISTOP) {
         if(match.type !== EXPR_LISTOP) return undefined;
-        // TODO: after matching set the chosen match and don't recalculate it (and allow user to change it)
 
-        // Matched list does not have enough elements
-        let exprsInRef = ref.list.filter(e => !exprHasGreek(e)).length;
-        if(exprsInRef > match.list.length) return undefined;
-
-        // Matched list has too many elements, and reference list does not have a list expression
-        if(exprsInRef < match.list.length && !ref.list.some(e => exprHasGreek(e))) return undefined;
-
-        ref.list.map(elem => {
-            elem.matchLength = 1;
-        });
-
-        let sum = ref.list.reduce((sum, elem) => sum + elem.matchLength, 0);
-
-        if(sum !== match.list.length) {
-            let increment = Math.sign(match.list.length - sum);
-            let times = Math.abs(match.list.length - sum);
-            let list = ref.list.filter(e => exprHasGreek(e));
-
-            for(let i = 0; i < times; i++) {
-                list[i % list.length].matchLength += increment;
-            }
+        if(match.list.length > 0 && match.list[0].matchExpr === undefined) {
+            matchAssignDefaultEnumeration(ref, match);
         }
 
-        let skip = 0;
-        let matches = ref.list.map(e => {
-            if(e.type === TOKEN_LETTER) {
-                let val = {};
-                val[e.latex] = match.list.slice(skip, skip + 1)[0];
-                skip += 1;
-                return val;
-            } 
-            else if(exprHasGreek(e)) {
-                let val = {};
-                val[e.latex] = mkExprListop(OP_COMMA, match.list.slice(skip, skip + e.matchLength));
-                skip += e.matchLength;
-                return val;
-            }
+        // TODO: validate matchExpr/matchClass
+
+        let singleExprs = match.list.filter(e => !exprHasGreek(e.matchExpr));
+        let greekExprs = match.list.filter(e => exprHasGreek(e.matchExpr));
+
+        let sm = singleExprs.reduce((total, m) => {
+            return combineMatches(total, matchExpression(m.matchExpr, m));
+        }, {});
+
+        let gm = {};
+        greekExprs.map(e => {
+            // TODO: This only works for standalone greek letters without unary ops
+            let key = e.matchExpr.latex;
+            if(!gm[key]) gm[key] = mkExprListop(OP_COMMA, []);
+            gm[key].list.push(e);
         });
 
-        return matches.reduce((total, m) => {
-            return combineMatches(total, m);
-        }, {});
+        console.log(singleExprs);
+        console.log(greekExprs);
+
+        return combineMatches(sm, gm);
     }
 }
 
@@ -317,8 +369,8 @@ function substExpression(ref, dict) {
     }
 }
 
-function _unrollExpression(expr, precedence, opIsRight, isRightSide) {
-    if(expr.type === TOKEN_LETTER) {
+function _unrollExpressionRaw(expr, precedence, opIsRight, isRightSide) {
+    if(expr.type === TOKEN_LETTER || expr.type === TOKEN_GREEK) {
         return [expr];
     }
     else if(expr.type === EXPR_BINOP) {
@@ -349,6 +401,14 @@ function _unrollExpression(expr, precedence, opIsRight, isRightSide) {
             return list;
         });
     }
+}
+
+function _unrollExpression(expr, precedence, opIsRight, isRightSide) {
+    let u = _unrollExpressionRaw(expr, precedence, opIsRight, isRightSide);
+    if(expr.matchClass !== undefined) {
+        u = [ { type: TOKEN_IGNORE, latex: `\\class{inference-match-${expr.matchClass}}{` }, ...u, { type: TOKEN_IGNORE, latex: "}" } ]
+    }
+    return u;
 }
 
 function unrollExpression(expr) {
@@ -383,6 +443,11 @@ function getTopLeft(elem) {
 
 function getBottomRight(elem) {
     return xy(elem.getBoundingClientRect().right, elem.getBoundingClientRect().bottom);
+}
+
+function screenToCanvas(xy) {
+    let c = getTopLeft(canvas);
+    return v_scale(v_sub(xy, c), 1 / scale);
 }
 
 function v_add(v, w) {
@@ -634,6 +699,7 @@ const TOKEN_RPAREN = 5;
 const TOKEN_UNKNOWN = 999;
 const TOKEN_INITIAL = 1000;
 const TOKEN_EOF = 1001;
+const TOKEN_IGNORE = 1002;
 
 function parseTokenLetterPrime(token, s, str) {
     let c = P.peek(s);
@@ -807,9 +873,14 @@ function renderSequent(sequent, isEditing) {
         setCursor(sequent, sequent.tokens.length);
     }
 
-    sequent.output = sequent.tokens.map(t => renderToken(t, isEditing && t === getCursor(sequent))).join(" ");
-    sequent.expr = parseExpressionSequent(mkStreamT(sequent.tokens));
-    console.log(sequent.expr);
+    if(sequent.locked) {
+        sequent.tokens = unrollExpression(sequent.expr);
+    }
+    else {
+        sequent.expr = parseExpressionSequent(mkStreamT(sequent.tokens));
+    }
+
+    sequent.output = sequent.tokens.map(t => renderToken(t, !sequent.locked && isEditing && t === getCursor(sequent))).join(" ");
 }
 
 function inputSequent(sequent, data) {
@@ -1016,6 +1087,9 @@ function mkSequentInference() {
 
         MathJax.typeset([div]);
 
+        let enumeration = enumerateInference(div);
+        div.enumeration = enumeration;
+
         div.premises.map((p, i) => {
             let divp = div.getElementsByClassName(`inference-premise-${i}`)[0];
             divp.onclick = () => {
@@ -1066,6 +1140,8 @@ function mkSequentProoftree() {
 
     // TODO: make this bidirectional
 
+    div.inferenceConfig = undefined;
+
     div.rootNode = mkEmptyNode();
     div.defaultSelectedSequent = div.rootNode.conclusion;
 
@@ -1091,20 +1167,20 @@ function mkSequentProoftree() {
             pickerButton.innerText = `\\(${latex}\\)`;
             pickerButton.onclick = e => {
                 node.inferenceName.tokens = inference.inferenceName.tokens;
+                node.inference = inference;
                 renderSequent(node.inferenceName, false);
 
                 node.premises = replicate(inference.premises.length, () => mkEmptyNode());
 
-                let conclusion = inference.conclusion.expr;
+                let match = matchExpression(inference.conclusion.expr, node.conclusion.expr);
+                node.conclusion.locked = true;
+                renderSequent(node.conclusion, false);
 
-                let match = matchExpression(conclusion, node.conclusion.expr);
+                // TODO: error if match is undefined
 
                 node.premises.map((p, i) => {
                     let expr = substExpression(inference.premises[i].expr, match);
-
                     p.conclusion.tokens = unrollExpression(expr);
-                    console.log(p.conclusion.tokens);
-
                     renderSequent(p.conclusion, false);
                 });
 
@@ -1126,15 +1202,70 @@ function mkSequentProoftree() {
             premisesLatex += renderOne(p, layer + "_" + i, events);
         });
 
-        function addEvent(c, e) {
-            events.push({ c: c, e: e });
+        function addEvent(c, side, e) {
+            events.push({ c: c, e: e, side: side });
         }
 
         let labelClass = `inference-name-${layer}`;
         let inferenceNameLatex = node.inferenceName.output || `\\class{sequent-blank}{${blankShort}}`;
         let label = `\\RightLabel{$\\class{${labelClass}}{${inferenceNameLatex}}$}`;
-        addEvent(labelClass, (e, o) => {
+
+        addEvent(labelClass, true, (e, o) => {
             selectInference(e, node);
+        });
+
+        addEvent(labelClass, false, (e, o) => {
+            e.preventDefault();
+            e.stopPropagation();
+
+
+            div.inferenceConfig?.remove();
+
+            // TODO: i don't think this check is enough actually
+            if(!node.inference) return;
+
+            let inferenceConfig = document.createElement("div");
+            div.inferenceConfig = inferenceConfig;
+            inferenceConfig.classList.add("inference");
+            inferenceConfig.classList.add("inference-math");
+            canvas.append(inferenceConfig);
+
+            
+
+            let premisesLatex = node.inference.premises.map((p, i) => {
+                p.tokens = unrollExpression(p.expr);
+                renderSequent(p, false);
+                let latex = p.output || `\\class{sequent-blank}{${blankLong}}`;
+                return `\\AxiomC{$\\class{inference-premise-${i}}{${latex}}$}`;
+            }).join("\n");
+
+            node.inference.conclusion.tokens = unrollExpression(node.inference.conclusion.expr);
+            renderSequent(node.inference.conclusion, false);
+            let conclusionCommand = premises2latex(node.inference.premises.length, "");
+            let conclusionLatex = node.inference.conclusion.output || `\\class{sequent-blank}{${blankLong}}`;
+
+            let result = "\\(\\begin{prooftree}"
+                       + premisesLatex
+                       + `${conclusionCommand}{$\\class{inference-conclusion}{${conclusionLatex}}$}`
+                       + "\\end{prooftree}\\)";
+            inferenceConfig.innerText = result;
+
+
+
+            MathJax.typeset([inferenceConfig]);
+
+            let tlref = getTopLeft(o);
+            let brref = getBottomRight(o);
+
+            let tldst = getTopLeft(inferenceConfig);
+            let brdst = getBottomRight(inferenceConfig);
+
+            let ty = tldst.y + ((tlref.y + brref.y) - (tldst.y + brdst.y)) / 2;
+            let tx = getBottomRight(div).x + (10 * scale);
+
+            setPos(inferenceConfig, screenToCanvas(xy(tx, ty)), 1);
+
+            render(div);
         });
 
         let conclusionClass = `inference-conclusion-${layer}`;
@@ -1157,7 +1288,12 @@ function mkSequentProoftree() {
 
         events.map(e => {
             let o = div.getElementsByClassName(e.c)[0];
-            o.onclick = x => e.e(x, o);
+            if(e.side) {
+                o.onclick = x => e.e(x, o);
+            }
+            else {
+                o.oncontextmenu = x => e.e(x, o);
+            }
         });
 
         let o = div.getElementsByClassName("inference-conclusion-0")[0];
