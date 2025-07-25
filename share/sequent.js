@@ -80,8 +80,10 @@ function mkTokenOp(index) {
 }
 
 function parseExpressionSequent(s) {
-    let lhs = { type: EXPR_EMPTY };
-    let rhs = { type: EXPR_EMPTY };
+    if(peekT(s).type === TOKEN_INITIAL) popT(s);
+
+    let lhs = mkExprListop(OP_COMMA, []);
+    let rhs = mkExprListop(OP_COMMA, []);
 
     if(peekT(s).type === TOKEN_EOF) return undefined;
 
