@@ -235,6 +235,7 @@ function enumerateSequentExpr(match, expr, matchShared) {
             match.push(same);
         }
         e.matchClass = same.match;
+        e.matchExpr = e;
     }
 
     expr.lhs.list.map(mapMatches);
@@ -302,6 +303,48 @@ function matchAssignDefaultEnumeration(ref, match) {
     });
 }
 
+let turnstileCommutativeLhs = false;
+let turnstileCommutativeRhs = false;
+
+function validateOrder(ref, match, commutative) {
+    if(commutative) {
+        let everyNecessaryMatch = ref.every(r => {
+            if(exprHasGreek(r.matchExpr)) return true;
+            let only = match.filter(m => m.matchClass === r.matchClass);
+            if(only.length !== 1) return false;
+            return true;
+        });
+
+        let noUnrelatedMatches = match.every(m => {
+            return ref.some(r => r.matchClass === m.matchClass);
+        });
+
+        return everyNecessaryMatch && noUnrelatedMatches;
+    }
+    else {
+        console.log("NON COMMUTATIVE");
+        let rindex = 0;
+        let mindex = 0;
+        while(rindex < ref.length && mindex < match.length) {
+            let r = ref[rindex];
+            let rg = exprHasGreek(r.matchExpr);
+            if(rg) {
+                while(mindex < match.length && match[mindex].matchClass === r.matchClass) {
+                    mindex += 1;
+                }
+                rindex += 1;
+            }
+            else {
+                if(match[mindex].matchClass !== r.matchClass) return false;
+                mindex += 1;
+                rindex += 1;
+            }
+        }
+
+        return rindex === ref.length && mindex === match.length;
+    }
+}
+
 function matchExpression(ref, match, lhs) {
     if(ref.type === TOKEN_LETTER) {
         let val = {};
@@ -324,12 +367,14 @@ function matchExpression(ref, match, lhs) {
             matchAssignDefaultEnumeration(ref, match);
         }
 
-        // TODO: validate matchExpr/matchClass
-
         match.list.map((m, i) => {
             let x = lhs ? "l" : "r";
             m.matchOrder = x + "" + i;
         });
+
+        let commutative = lhs ? turnstileCommutativeLhs : turnstileCommutativeRhs;
+        let valid = validateOrder(ref.list, match.list, commutative);
+        if(!valid) return undefined;
 
         let singleExprs = match.list.filter(e => !exprHasGreek(e.matchExpr));
         let greekExprs = match.list.filter(e => exprHasGreek(e.matchExpr));
@@ -733,8 +778,6 @@ let operators = [
 ];
 
 const EXPR_BINOP = 2001;
-const EXPR_EMPTY = 2002;
-
 // NOTE: the only instance of this is comma (for now and hopefully forever)
 const EXPR_LISTOP = 2004;
 
@@ -972,7 +1015,13 @@ function editSequent(sequent, e) {
     }
 }
 
-function setupSequentInput(div, render) {
+function renderSelectedSequent(div, render, isEditing) {
+    if(!div.selectedSequent) return;
+    renderSequent(div.selectedSequent, isEditing);
+    render(div);
+}
+
+function setupSequentInput(div, render, onFocusExtra, onBlurExtra) {
     function onInput(e) {
         e.preventDefault();
         let data = e.data || e.dataTransfer?.getData("text");
@@ -988,23 +1037,22 @@ function setupSequentInput(div, render) {
     function onKeyDown(e) {
         if(!div.selectedSequent) return;
         editSequent(div.selectedSequent, e);
-        renderSequent(div.selectedSequent, true);
-        render(div);
+        renderSelectedSequent(div, render, true);
     }
 
     function onFocus(e) {
         div.classList.add("inference-focus");
-        if(!div.selectedSequent) return;
-        renderSequent(div.selectedSequent, true);
-        render(div);
+        renderSelectedSequent(div, render, true);
+
+        if(onFocusExtra) onFocusExtra();
     }
 
     function onBlur(e) {
         div.classList.remove("inference-focus");
-        if(!div.selectedSequent) return;
-        renderSequent(div.selectedSequent, false);
-        render(div);
+        renderSelectedSequent(div, render, false);
         div.selectedSequent = undefined;
+
+        if(onBlurExtra) onBlurExtra();
     }
 
     // NOTE: if beforeinput is not set it may behave weirdly,
@@ -1015,6 +1063,51 @@ function setupSequentInput(div, render) {
     div.addEventListener("focus", onFocus);
     div.addEventListener("blur", onBlur);
     div.addEventListener("keydown", onKeyDown);
+}
+
+const NOTIF_ERROR = "error";
+const NOTIF_INFO = "info";
+const NOTIF_WARNING = "warning";
+
+// TODO: the animation is kinda ugly ngl
+function createNotification(type, title, msg) {
+    let holder = document.getElementsByClassName("notifications")[0];
+
+    let notification = document.createElement("div");
+    notification.appearScale = 0;
+    notification.classList.add("notification");
+    notification.classList.add(`notification-${type}`);
+
+    notification.style["transform"] = "scale(1, 0)";
+    notification.expandScale = 0;
+    function expandStep(dt, src, dst, fn) {
+        let newScale = notification.expandScale + (dst - src) * (dt / 1000 * 2);
+        if((dst > src && newScale > dst) || (dst < src && newScale < dst)) newScale = dst;
+        notification.style["transform"] = `scale(1, ${newScale})`;
+        notification.expandScale = newScale;
+        if(newScale == dst) {
+            fn();
+            return;
+        }
+        setTimeout(() => expandStep(dt, src, dst, fn), dt);
+    }
+    expandStep(10, 0, 1, () => {});
+
+    holder.append(notification);
+
+    let notificationTitle = document.createElement("h3");
+    notificationTitle.innerText = title;
+    notification.append(notificationTitle);
+
+    let notificationMessage = document.createElement("p");
+    notificationMessage.innerText = msg;
+    notification.append(notificationMessage);
+
+    setTimeout(() => {
+        expandStep(10, 1, 0, () => {
+            notification.remove();
+        })
+    }, 5000);
 }
 
 function mkSequentBlock() {
@@ -1078,6 +1171,7 @@ function mkSequentInference() {
     div.classList.add("inference");
     div.setAttribute("contenteditable", "true");
 
+    div.inferenceFinished = false;
     div.premises = [mkEmptySequent()];
     div.conclusion = mkEmptySequent();
     div.inferenceName = mkEmptySequent();
@@ -1094,7 +1188,7 @@ function mkSequentInference() {
     let slidePlus = document.createElement("div");
     slidePlus.classList.add("inference-slide-item");
     slide.append(slidePlus);
-    slidePlus.style["padding"] = "3px 5px 5px 3px";
+    slidePlus.style["padding"] = "3px 5px 3px 5px";
     let slidePlusText = document.createElement("p");
     slidePlus.append(slidePlusText);
     slidePlusText.innerText = "+";
@@ -1107,7 +1201,7 @@ function mkSequentInference() {
     let slideMinus = document.createElement("div");
     slideMinus.classList.add("inference-slide-item");
     slide.append(slideMinus);
-    slideMinus.style["padding"] = "3px 5px 5px 3px";
+    slideMinus.style["padding"] = "3px 5px 3px 5px";
     let slideMinusText = document.createElement("p");
     slideMinus.append(slideMinusText);
     slideMinusText.innerText = "-";
@@ -1143,28 +1237,49 @@ function mkSequentInference() {
         div.premises.map((p, i) => {
             let divp = div.getElementsByClassName(`inference-premise-${i}`)[0];
             divp.onclick = () => {
-                div.blur();
+                renderSelectedSequent(div, render, false);
                 div.selectedSequent = div.premises[i];
-                div.focus();
+                renderSelectedSequent(div, render, true);
             };
         });
 
         let divc = div.getElementsByClassName("inference-conclusion")[0];
         divc.onclick = () => {
-            div.blur();
+            renderSelectedSequent(div, render, false);
             div.selectedSequent = div.conclusion;
-            div.focus();
+            renderSelectedSequent(div, render, true);
         }
 
         let divn = div.getElementsByClassName("inference-name")[0];
         divn.onclick = () => {
-            div.blur();
+            renderSelectedSequent(div, render, false);
             div.selectedSequent = div.inferenceName;
-            div.focus();
+            renderSelectedSequent(div, render, true);
         }
     }
 
-    setupSequentInput(div, render);
+    setupSequentInput(div, render, undefined, () => {
+        let premisesCorrect = div.premises.every(p => p.expr !== undefined);
+        if(!premisesCorrect) {
+
+        }
+        let conclusionCorrect = div.conclusion.expr !== undefined;
+        if(!conclusionCorrect) {
+
+        }
+        // TODO: better criteria
+        let nameCorrect = div.inferenceName.tokens.length > 0;
+        if(!nameCorrect) {
+
+        }
+
+        let inferenceFinished = premisesCorrect && conclusionCorrect && nameCorrect;
+        if(!inferenceFinished) {
+            createNotification(NOTIF_WARNING, "Warning", "This inference is unfinished");
+        }
+
+        div.inferenceFinished = inferenceFinished;
+    });
 
     canvas.append(div);
     mkDragElem(div, false);
@@ -1208,20 +1323,29 @@ function mkSequentProoftree() {
         div.rootNode.premiseOfAnotherConclusion.locked = true;
 
         let match = matchExpression(inference.conclusion.expr, node.conclusion.expr);
+
+        if(!match) {
+            createNotification(NOTIF_ERROR, "Error", "Couldn't match the expression automatically, try adjusting the matching pattern");
+        }
+
         renderSequent(node.conclusion, false);
 
-        // TODO: error if match is undefined
+        for(let i = 0; i < node.premises.length; i++) {
+            node.premises[i] = mkEmptyNode();
 
-        node.premises.map((p, i) => {
-            if(!match) return;
+            if(!match) continue;
             let expr = substExpression(inference.premises[i].expr, match);
-            if(!expr) return;
-            p.premiseOfAnotherConclusion.expr = expr;
-            // renderSequent(p.premiseOfAnotherConclusion, false);
-        });
+
+            node.premises[i].premiseOfAnotherConclusion.expr = expr;
+        }
     }
 
     function selectInference(e, node) {
+        if(node.premiseOfAnotherConclusion.expr === undefined) {
+            createNotification(NOTIF_ERROR, "Error", "The conclusion isn't a valid expression");
+            return;
+        }
+
         let picker = document.createElement("div");
         picker.classList.add("context-menu");
         document.body.append(picker);
@@ -1249,9 +1373,11 @@ function mkSequentProoftree() {
             };
         }
 
-        inferenceRules.map(ir => {
-            createPickerButton(ir);
-        });
+        inferenceRules
+            .filter(ir => ir.inferenceFinished)
+            .map(ir => {
+                createPickerButton(ir);
+            });
 
         MathJax.typeset([picker]);
         setPopup(picker);
@@ -1456,9 +1582,10 @@ function mkSequentProoftree() {
         let o = div.getElementsByClassName("inference-conclusion-0")[0];
         o.onclick = e => {
             if(div.rootNode.premiseOfAnotherConclusion.locked) return;
-            div.blur();
+
+            renderSelectedSequent(div, render, false);
             div.selectedSequent = div.rootNode.premiseOfAnotherConclusion;
-            div.focus();
+            renderSelectedSequent(div, render, true);
         }
     }
 
