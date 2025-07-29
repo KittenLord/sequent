@@ -192,7 +192,7 @@ function parseExpressionLeafInner(s, allowGreekLetters) {
     return undefined;
 }
 
-function combineMatches(a, b, allowDuplicate) {
+function combineMatches(a, b) {
     if(!a || !b) return undefined;
     let x = {};
 
@@ -200,7 +200,7 @@ function combineMatches(a, b, allowDuplicate) {
 
     for(let k in b) {
         // TODO: we might want to check for equality
-        if(!allowDuplicate && k in x) {
+        if(k in x) {
             return undefined;
         }
         x[k] = b[k];
@@ -315,7 +315,7 @@ function matchExpression(ref, match, lhs) {
         let lhs = matchExpression(ref.lhs, match.lhs, true);
         let rhs = matchExpression(ref.rhs, match.rhs, false);
 
-        return combineMatches(lhs, rhs, false);
+        return combineMatches(lhs, rhs);
     }
     else if(ref.type === EXPR_LISTOP) {
         if(match.type !== EXPR_LISTOP) return undefined;
